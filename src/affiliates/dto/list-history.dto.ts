@@ -25,10 +25,10 @@ export class ListHistoryDto {
   @IsIn(['paid', 'pending', 'expired'])
   status?: 'paid' | 'pending' | 'expired';
 
-  /** Transactions only. */
+  /** Transactions only: gateway = LinkQu checkout, manual_order = customer QRIS statis/transfer order, manual = admin coin send. */
   @IsOptional()
-  @IsIn(['gateway', 'manual'])
-  source?: 'gateway' | 'manual';
+  @IsIn(['gateway', 'manual_order', 'manual'])
+  source?: 'gateway' | 'manual_order' | 'manual';
 
   /** Commissions only: credit or debit. */
   @IsOptional()

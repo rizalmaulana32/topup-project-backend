@@ -169,6 +169,7 @@ describe('AffiliatesService', () => {
           targetUserId: '111',
           createdAt: new Date(2000),
           paymentStatus: 'paid',
+          paymentMethod: 'linkqu',
           grossAmount: '50.00',
         },
       ]);
@@ -217,6 +218,46 @@ describe('AffiliatesService', () => {
         '444',
         '555',
       ]);
+    });
+
+    it('labels referred manual orders manual_order and hides cancelled ones', async () => {
+      profileFindOneMock.mockResolvedValue({
+        id: '17',
+        affiliateCode: 'LOVERS',
+        user: { name: 'A', email: 'a@x.com', status: UserStatus.ACTIVE },
+      });
+      const referred = (id: string, paymentMethod: string, status: string) => ({
+        id,
+        targetUserId: '111',
+        createdAt: new Date(Number(id.slice(-1)) * 1000),
+        paymentStatus: status,
+        paymentMethod,
+        grossAmount: '50.00',
+      });
+      findByReferralCodeMock.mockResolvedValue([
+        referred('TRX-4', 'manual_transfer', 'cancelled'),
+        referred('TRX-3', 'manual_qris', 'rejected'),
+        referred('TRX-2', 'manual_qris', 'paid'),
+        referred('TRX-1', 'linkqu', 'paid'),
+      ]);
+      commissionLogFindMock.mockResolvedValue([]);
+      referralCodeQueryMock.mockResolvedValue([]);
+      checkIdMock.mockResolvedValue({ username: 'Sari', avatarUrl: null });
+
+      const result = await service.getAdminAffiliateDetail('17');
+
+      expect(
+        result.referred_transactions.map((t) => [
+          t.transaction_id,
+          t.source,
+          t.payment_status,
+        ]),
+      ).toEqual([
+        ['TRX-3', 'manual_order', 'rejected'],
+        ['TRX-2', 'manual_order', 'paid'],
+        ['TRX-1', 'gateway', 'paid'],
+      ]);
+      expect(result.referred_transaction_count).toBe(3);
     });
 
     it('adds Momo info to commission history, including transactions under an old referral code', async () => {
