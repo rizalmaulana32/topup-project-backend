@@ -44,9 +44,21 @@ Once it's running, there's also a live interactive API explorer at **`http://loc
 | `JWT_SECRET` | Signs access/refresh tokens |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional — sends a notification email on every contact form submission. If left unset, submissions are still stored, just no email goes out (logged instead). |
 | `SUPPORT_NOTIFICATION_EMAIL` | Optional — where contact form notifications are sent. No address, no email (submissions are still stored either way). |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Optional — Firebase service account for push notifications to the admin mobile app (see below). If unset or invalid, the app logs one warning at startup and skips every push. |
 | `PORT`, `NODE_ENV` | Standard stuff |
 
 `.env` is gitignored — never commit real keys.
+
+### Push notifications (FCM)
+
+1. Firebase Console → Project settings → Service accounts → **Generate new private key** (downloads a JSON file).
+2. Put it in `.env` as one line, either base64 (`base64 < key.json | tr -d '\n'`) or the raw JSON: `FIREBASE_SERVICE_ACCOUNT_JSON=<value>`. Keep the key on one line only, a second empty `FIREBASE_SERVICE_ACCOUNT_JSON=` line further down overrides it. Then delete the downloaded file.
+3. Check it, without printing the key:
+
+```bash
+npm run check:fcm                          # → OK, project: <project_id>
+npm run check:fcm -- --token <fcm token>   # also sends one test notification to that phone
+```
 
 ### Database
 
@@ -148,6 +160,15 @@ For manual coin-sender accounts created by a superadmin via `POST /admin/manual-
 | `GET` | `/admin-panel/manual-topups/:id/sends` | Per-send history of one own top-up (someone else's → `404`) |
 | `POST` | `/admin-panel/manual-topups/:id/pause` / `resume` / `cancel` | Manage one own schedule |
 | `GET` | `/admin-panel/transfers` | Every individual coin send across all own top-ups, newest first. `?status=success\|failed&limit&offset` |
+
+### Admin app devices (role `superadmin` or `admin`)
+
+FCM tokens of the admin mobile app. An inactive user or an admin whose profile was deleted gets `403 { statusCode, code: "ADMIN_INACTIVE", message }`.
+
+| Method | Path | What it does |
+|---|---|---|
+| `POST` | `/admin/devices` | Body `{ token, platform? }` (`platform` is `android`). Registers the caller's phone; a token registered to another account moves to the caller. → `{ registered: true }` |
+| `POST` | `/admin/devices/unregister` | Body `{ token }`. Removes the caller's token (on logout). Idempotent. → `{ unregistered: true }` |
 
 ### Webhooks (Duitku calls these — you don't)
 
