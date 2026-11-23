@@ -169,6 +169,9 @@ export class TransactionsService {
     const result = await this.transactionRepository.update(
       {
         id: transactionId,
+        // Manual orders are paid only by an admin's Approve, never by a
+        // LinkQu callback, reconciliation or simulate-paid.
+        paymentMethod: PaymentMethod.LINKQU,
         // EXPIRED too: a last-second payment whose callback lands after the
         // reconciliation cron expired it is still money received.
         paymentStatus: In([PaymentStatus.PENDING, PaymentStatus.EXPIRED]),
