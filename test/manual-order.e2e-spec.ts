@@ -641,5 +641,257 @@ describe('Manual orders (e2e)', () => {
     });
   });
 
+  const MANUAL_ORDER_KEYS = [
+    'id',
+    'payment_method',
+    'payment_status',
+    'provider_status',
+    'manual_status',
+    'target_user_id',
+    'target_username',
+    'amount',
+    'unique_code',
+    'gross_amount',
+    'coin_amount',
+    'bonus_coin',
+    'referral_code',
+    'created_at',
+    'expires_at',
+    'customer_confirmed_at',
+    'paid_at',
+    'completed_at',
+    'handled_by',
+    'handled_at',
+    'reject_reason',
+    'can_approve',
+    'can_reject',
+  ].sort();
+
+  type ListBody = {
+    items: Record<string, unknown>[];
+    total: number;
+    limit: number;
+    offset: number;
+    counts: Record<string, number>;
+  };
+  const list = async (query: string, auth = asSuperadmin) =>
+    (
+      (
+        await http()
+          .get(`/api/v1/admin/manual-orders${query}`)
+          .set(auth)
+          .expect(200)
+      ).body as Body<ListBody>
+    ).data;
+  const setRow = (id: string, sql: string, params: unknown[] = []) =>
+    dataSource.query(`UPDATE transactions SET ${sql} WHERE id = $1`, [
+      id,
+      ...params,
+    ]);
+  const userIdOf = async (email: string) =>
+    (
+      await dataSource.query<{ id: string }[]>(
+        `SELECT id FROM users WHERE email = $1`,
+        [email],
+      )
+    )[0].id;
+
+  describe('admin manual orders', () => {
+    const ids: Record<string, string> = {};
+
+    beforeAll(async () => {
+      await dataSource.query(
+        `DELETE FROM transactions WHERE payment_method <> 'linkqu'`,
+      );
+      const superadminId = await userIdOf('root.manual-order.e2e@example.com');
+      for (const key of [
+        'confirmedOld',
+        'confirmedNew',
+        'unpaid',
+        'stale',
+        'expired23h',
+        'expired25h',
+        'paid',
+        'rejected',
+        'cancelled',
+      ]) {
+        ids[key] = (await newOrder(`40000${Object.keys(ids).length}`)).id;
+      }
+      await setRow(
+        ids.confirmedOld,
+        `customer_confirmed_at = now() - interval '5 minutes'`,
+      );
+      await setRow(
+        ids.confirmedNew,
+        `customer_confirmed_at = now() - interval '1 minute'`,
+      );
+      await ageOrder(ids.stale, '11 minutes');
+      await setRow(
+        ids.expired23h,
+        `payment_status = 'expired', created_at = now() - interval '23 hours'`,
+      );
+      await setRow(
+        ids.expired25h,
+        `payment_status = 'expired', created_at = now() - interval '25 hours'`,
+      );
+      await setRow(
+        ids.paid,
+        `payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()`,
+        [superadminId],
+      );
+      await setRow(
+        ids.rejected,
+        `payment_status = 'rejected', handled_by = $2, handled_at = now(), reject_reason = 'Transfer tidak ditemukan'`,
+        [adminUserId],
+      );
+      await setRow(ids.cancelled, `payment_status = 'cancelled'`);
+    });
+
+    it('lists each tab with its own orders and counts for all five', async () => {
+      const expected: Record<string, string[]> = {
+        awaiting_confirmation: [ids.confirmedOld, ids.confirmedNew],
+        awaiting_payment: [ids.unpaid],
+        expired: [ids.stale, ids.expired23h].sort(),
+        paid: [ids.paid],
+        rejected: [ids.rejected],
+      };
+      for (const [tab, tabIds] of Object.entries(expected)) {
+        const data = await list(`?tab=${tab}`);
+        const got = data.items.map((i) => i.id as string);
+        expect(tab === 'awaiting_confirmation' ? got : got.sort()).toEqual(
+          tabIds,
+        );
+        expect(data.items.every((i) => i.manual_status === tab)).toBe(true);
+        expect(data.total).toBe(tabIds.length);
+        expect(data.counts).toEqual({
+          awaiting_confirmation: 2,
+          awaiting_payment: 1,
+          expired: 2,
+          paid: 1,
+          rejected: 1,
+        });
+      }
+    });
+
+    it('defaults to awaiting_confirmation, oldest confirmation first, and echoes paging', async () => {
+      const data = await list('?limit=1&offset=1');
+      expect(data.items.map((i) => i.id)).toEqual([ids.confirmedNew]);
+      expect(data).toMatchObject({ total: 2, limit: 1, offset: 1 });
+    });
+
+    it('returns exactly the ManualOrder fields', async () => {
+      const [item] = (await list('?tab=rejected')).items;
+      expect(Object.keys(item).sort()).toEqual(MANUAL_ORDER_KEYS);
+      const code = item.unique_code as number;
+      expect(item).toMatchObject({
+        id: ids.rejected,
+        payment_method: 'manual_qris',
+        payment_status: 'rejected',
+        manual_status: 'rejected',
+        target_username: `Player_${item.target_user_id as string}`,
+        amount: '50000.00',
+        gross_amount: (50000 + code).toFixed(2),
+        handled_by: { id: adminUserId, name: 'Admin Budi' },
+        reject_reason: 'Transfer tidak ditemukan',
+        can_approve: false,
+        can_reject: false,
+      });
+      const [stale] = (await list('?tab=expired')).items.filter(
+        (i) => i.id === ids.stale,
+      );
+      expect(stale).toMatchObject({
+        payment_status: 'expired',
+        handled_by: null,
+        can_approve: true,
+        can_reject: true,
+      });
+    });
+
+    it('mine=true lists only what the caller handled, and counts follow', async () => {
+      const mine = await list('?tab=rejected&mine=true', asAdmin);
+      expect(mine.items.map((i) => i.id)).toEqual([ids.rejected]);
+      expect(mine.counts).toEqual({
+        awaiting_confirmation: 0,
+        awaiting_payment: 0,
+        expired: 0,
+        paid: 0,
+        rejected: 1,
+      });
+      const superMine = await list('?tab=paid&mine=true');
+      expect(superMine.items.map((i) => i.id)).toEqual([ids.paid]);
+      expect(superMine.counts.rejected).toBe(0);
+      expect((await list('?tab=rejected&mine=false', asAdmin)).total).toBe(1);
+    });
+
+    it('shows one order, and 404 for a LinkQu transaction or a cancelled order', async () => {
+      const res = await http()
+        .get(`/api/v1/admin/manual-orders/${ids.confirmedOld}`)
+        .set(asAdmin)
+        .expect(200);
+      expect((res.body as Body).data).toMatchObject({
+        id: ids.confirmedOld,
+        manual_status: 'awaiting_confirmation',
+        can_approve: true,
+      });
+      await http()
+        .get(`/api/v1/admin/manual-orders/${ids.cancelled}`)
+        .set(asAdmin)
+        .expect(404);
+      await http()
+        .get('/api/v1/admin/manual-orders/TRX-LINKQU-E2E')
+        .set(asAdmin)
+        .expect(404);
+    });
+
+    it('rejects a deleted admin with 403 ADMIN_INACTIVE and other roles with 403', async () => {
+      const users = dataSource.getRepository(User);
+      const passwordHash = await bcrypt.hash('secret-password', 4);
+      const gone = await users.save(
+        users.create({
+          name: 'Gone Admin',
+          email: 'gone.manual-order.e2e@example.com',
+          passwordHash,
+          role: UserRole.ADMIN,
+          status: UserStatus.ACTIVE,
+        }),
+      );
+      await dataSource.getRepository(AdminProfile).save({
+        userId: gone.id,
+        coinLimit: '0.00',
+        totalCoinSent: '0.00',
+        createdBy: adminUserId,
+      });
+      const goneToken = await login(gone.email, 'secret-password');
+      await dataSource.query(
+        `UPDATE users SET status = 'inactive' WHERE id = $1`,
+        [gone.id],
+      );
+      await dataSource.query(
+        `UPDATE admin_profiles SET deleted_at = now() WHERE user_id = $1`,
+        [gone.id],
+      );
+      const res = await http()
+        .get('/api/v1/admin/manual-orders')
+        .set('Authorization', `Bearer ${goneToken}`)
+        .expect(403);
+      expect((res.body as ErrorBody).code).toBe('ADMIN_INACTIVE');
+
+      const affiliator = await users.save(
+        users.create({
+          name: 'Aff',
+          email: 'aff.manual-order.e2e@example.com',
+          passwordHash,
+          role: UserRole.AFFILIATOR,
+          status: UserStatus.ACTIVE,
+        }),
+      );
+      const affToken = await login(affiliator.email, 'secret-password');
+      await http()
+        .get('/api/v1/admin/manual-orders')
+        .set('Authorization', `Bearer ${affToken}`)
+        .expect(403);
+    });
+  });
+
   void adminUserId;
 });

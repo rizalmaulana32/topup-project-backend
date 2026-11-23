@@ -1,11 +1,16 @@
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { AffiliatesModule } from '../affiliates/affiliates.module';
 import { BonusTiersModule } from '../bonus-tiers/bonus-tiers.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ProviderModule } from '../provider/provider.module';
 import { SettingsModule } from '../settings/settings.module';
 import { TopupModule } from '../topup/topup.module';
+import { Transaction } from '../transactions/entities/transaction.entity';
 import { ManualCheckoutController } from './manual-checkout.controller';
 import { ManualCheckoutService } from './manual-checkout.service';
+import { ManualOrdersController } from './manual-orders.controller';
+import { ManualOrdersService } from './manual-orders.service';
 
 /** Manual (QRIS statis / transfer bank) orders, PRD 2026-11-23. */
 @Module({
@@ -15,8 +20,10 @@ import { ManualCheckoutService } from './manual-checkout.service';
     ProviderModule,
     TopupModule,
     NotificationsModule,
+    AffiliatesModule,
+    TypeOrmModule.forFeature([Transaction]),
   ],
-  controllers: [ManualCheckoutController],
-  providers: [ManualCheckoutService],
+  controllers: [ManualCheckoutController, ManualOrdersController],
+  providers: [ManualCheckoutService, ManualOrdersService],
 })
 export class ManualOrdersModule {}
