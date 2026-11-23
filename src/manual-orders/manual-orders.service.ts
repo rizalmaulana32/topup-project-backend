@@ -36,6 +36,7 @@ import {
   ManualStatus,
   manualStatusOf,
   TAB_SQL,
+  UNHANDLED_STATUS_SQL,
 } from '../transactions/manual-order.util';
 import { TransactionsService } from '../transactions/transactions.service';
 import { UserRole } from '../users/entities/user.entity';
@@ -175,7 +176,6 @@ export class ManualOrdersService {
       throw this.notHandleable(order, 'ORDER_NOT_APPROVABLE');
     }
     const coin = Number(order.coinAmount);
-    const previous = order.paymentStatus;
     const chargesBudget = caller.role === UserRole.ADMIN;
 
     try {
@@ -186,8 +186,8 @@ export class ManualOrdersService {
         const claimed = await affectedRows(
           manager,
           `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()
-           WHERE t.id = $1 AND t.payment_status = $3 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
-          [id, caller.id, previous],
+           WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
+          [id, caller.id],
         );
         if (!claimed) throw new ClaimLost();
       });
@@ -256,23 +256,30 @@ export class ManualOrdersService {
 
     if (result.rejected) {
       // Provider definitely sent nothing: undo the claim and the budget.
-      await this.dataSource.transaction(async (manager) => {
-        await manager.query(
-          `UPDATE transactions SET payment_status = $2, paid_at = NULL, handled_by = NULL, handled_at = NULL WHERE id = $1`,
-          [id, previous],
-        );
-        if (chargesBudget) {
-          await manager.increment(
-            AdminProfile,
-            { userId: caller.id },
-            'coinLimit',
-            coin,
+      try {
+        await this.dataSource.transaction(async (manager) => {
+          await manager.query(
+            `UPDATE transactions t SET payment_status = ${UNHANDLED_STATUS_SQL}, paid_at = NULL, handled_by = NULL, handled_at = NULL WHERE t.id = $1`,
+            [id],
           );
-        }
-      });
-      this.logger.warn(
-        `Manual order ${id}: coin send refused, order restored: ${result.response}`,
-      );
+          if (chargesBudget) {
+            await manager.increment(
+              AdminProfile,
+              { userId: caller.id },
+              'coinLimit',
+              coin,
+            );
+          }
+        });
+        this.logger.warn(
+          `Manual order ${id}: coin send refused, order restored: ${result.response}`,
+        );
+      } catch (error) {
+        // Still answer the refusal: the admin must know no coin went out.
+        this.logger.error(
+          `Manual order ${id}: coin send refused (${result.response}) but restoring the order failed - it stays paid with no coin sent, fix it manually: ${error instanceof Error ? error.message : 'unknown error'}`,
+        );
+      }
       throw result.duplicate
         ? codedError(
             HttpStatus.CONFLICT,
@@ -310,9 +317,9 @@ export class ManualOrdersService {
     }
     const rejected = await affectedRows(
       this.dataSource.manager,
-      `UPDATE transactions t SET payment_status = 'rejected', handled_by = $2, handled_at = now(), reject_reason = $4
-       WHERE t.id = $1 AND t.payment_status = $3 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
-      [id, caller.id, order.paymentStatus, reason ?? null],
+      `UPDATE transactions t SET payment_status = 'rejected', handled_by = $2, handled_at = now(), reject_reason = $3
+       WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
+      [id, caller.id, reason ?? null],
     );
     if (!rejected) {
       throw this.notHandleable(

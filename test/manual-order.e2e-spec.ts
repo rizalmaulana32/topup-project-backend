@@ -10,13 +10,14 @@ import { Test, TestingModule } from '@nestjs/testing';
 import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, FindOneOptions, Repository } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { AdminProfile } from '../src/manual-topup/entities/admin-profile.entity';
 import { ManualCheckoutService } from '../src/manual-orders/manual-checkout.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { TopupService } from '../src/topup/topup.service';
 import { TransactionsService } from '../src/transactions/transactions.service';
+import { Transaction } from '../src/transactions/entities/transaction.entity';
 import {
   InjectCoinParams,
   InjectCoinResult,
@@ -1144,6 +1145,95 @@ describe('Manual orders (e2e)', () => {
       expect(await row(o.id)).toMatchObject({
         payment_status: 'pending',
         handled_by: null,
+      });
+    });
+
+    it('still answers the real refusal when restoring the order fails', async () => {
+      const o = await order();
+      injectCoin.mockImplementationOnce(async () => {
+        // The DB goes away after the send: the restore UPDATE fails.
+        await dataSource.query(`
+          CREATE OR REPLACE FUNCTION e2e_fail_update() RETURNS trigger AS $$
+          BEGIN RAISE EXCEPTION 'e2e: db unavailable'; END $$ LANGUAGE plpgsql`);
+        await dataSource.query(
+          `CREATE TRIGGER e2e_fail_update BEFORE UPDATE ON transactions FOR EACH ROW EXECUTE FUNCTION e2e_fail_update()`,
+        );
+        return { success: false, rejected: true, response: 'user banned' };
+      });
+      const res = await Promise.resolve(approve(o.id)).finally(() =>
+        dataSource.query(
+          `DROP TRIGGER IF EXISTS e2e_fail_update ON transactions; DROP FUNCTION IF EXISTS e2e_fail_update()`,
+        ),
+      );
+      expect(res.status).toBe(502);
+      expect((res.body as ErrorBody).code).toBe('COIN_SEND_REJECTED');
+    });
+
+    describe('state changing between loading the order and claiming it', () => {
+      const repo = (): Repository<Transaction> =>
+        app.get(getRepositoryToken(Transaction));
+      /** Runs change() right after handling loads the order, before its claim. */
+      const midRequest = (change: () => Promise<unknown>) => {
+        const repository = repo();
+        const real = repository.findOne.bind(repository) as (
+          options: FindOneOptions<Transaction>,
+        ) => Promise<Transaction | null>;
+        return jest
+          .spyOn(repository, 'findOne')
+          .mockImplementationOnce(async (options) => {
+            const loaded = await real(options);
+            await change();
+            return loaded;
+          });
+      };
+      const expireNow = () =>
+        app.get(ManualCheckoutService).expireStaleOrders();
+
+      it('approves when the cron expires it meanwhile', async () => {
+        const o = await order({ confirmed: false });
+        await ageOrder(o.id, '11 minutes');
+        const spy = midRequest(expireNow);
+        const res = await approve(o.id);
+        spy.mockRestore();
+        expect(res.status).toBe(201);
+        expect((await row(o.id)).payment_status).toBe('paid');
+      });
+
+      it('approves when the customer confirms late meanwhile', async () => {
+        const o = await order({ confirmed: false });
+        await ageOrder(o.id, '11 minutes');
+        await expireNow();
+        const spy = midRequest(() => confirm(o.id, o.token).expect(200));
+        const res = await approve(o.id);
+        spy.mockRestore();
+        expect(res.status).toBe(201);
+        expect((await row(o.id)).payment_status).toBe('paid');
+      });
+
+      it('rejects when the cron expires it meanwhile', async () => {
+        const o = await order({ confirmed: false });
+        await ageOrder(o.id, '11 minutes');
+        const spy = midRequest(expireNow);
+        const res = await reject(o.id);
+        spy.mockRestore();
+        expect(res.status).toBe(201);
+        expect((await row(o.id)).payment_status).toBe('rejected');
+      });
+
+      it('a refused send restores a late-confirmed order to pending', async () => {
+        const o = await order({ confirmed: false });
+        await ageOrder(o.id, '11 minutes');
+        await expireNow();
+        injectCoin.mockResolvedValueOnce({
+          success: false,
+          rejected: true,
+          response: 'user banned',
+        });
+        const spy = midRequest(() => confirm(o.id, o.token).expect(200));
+        const res = await approve(o.id);
+        spy.mockRestore();
+        expect(res.status).toBe(502);
+        expect((await row(o.id)).payment_status).toBe('pending');
       });
     });
 

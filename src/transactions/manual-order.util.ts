@@ -174,6 +174,14 @@ export const LIVE_FOR_CODE_SQL = `(t.payment_status = 'pending' OR (t.payment_st
 /** Same rule as isHandleable. */
 export const HANDLEABLE_SQL = `((t.payment_status = 'pending' AND t.customer_confirmed_at IS NOT NULL) OR (t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}))`;
 
+/**
+ * An unhandled order's status by its own rule (effectivePaymentStatus):
+ * confirmed or within 10 minutes = pending, else expired. A refused send
+ * restores this, not the status read before the claim, which a cron run or
+ * a late confirm may have changed meanwhile.
+ */
+export const UNHANDLED_STATUS_SQL = `(CASE WHEN t.customer_confirmed_at IS NOT NULL OR t.created_at > now() - ${EXPIRY} THEN 'pending' ELSE 'expired' END)::transactions_payment_status_enum`;
+
 /** §5.4: "Saya sudah bayar" - on time, or late on an order expired less than 24 h ago. */
 export const CONFIRMABLE_SQL = `t.customer_confirmed_at IS NULL AND t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}`;
 
