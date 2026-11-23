@@ -156,6 +156,48 @@ describe('TopupService', () => {
     );
   });
 
+  describe('creditReferralCommission', () => {
+    it('credits nothing and returns 0.00 without a referral code', async () => {
+      await expect(
+        service.creditReferralCommission(
+          { id: 'TRX-1', referralCode: null, grossAmount: '50137.00' } as any,
+          500,
+        ),
+      ).resolves.toBe('0.00');
+      expect(creditCommissionMock).not.toHaveBeenCalled();
+      expect(creditSuperAffiliateMock).not.toHaveBeenCalled();
+    });
+
+    it('returns affiliate + super affiliate commission; the SA that took the bonus spares the affiliate', async () => {
+      creditSuperAffiliateMock.mockResolvedValue({
+        amount: '120.00',
+        bonusCharged: true,
+      });
+      creditCommissionMock.mockResolvedValue('380.00');
+
+      await expect(
+        service.creditReferralCommission(
+          { id: 'TRX-1', referralCode: 'AFF1', grossAmount: '50137.00' } as any,
+          500,
+        ),
+      ).resolves.toBe('500.00');
+      expect(creditSuperAffiliateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          referralCode: 'AFF1',
+          transactionId: 'TRX-1',
+          grossAmount: '50137.00',
+          bonusDeduction: '500.00',
+        }),
+      );
+      expect(creditCommissionMock).toHaveBeenCalledWith({
+        referralCode: 'AFF1',
+        transactionId: 'TRX-1',
+        originalAmount: '50137.00',
+        bonusDeduction: '0.00',
+      });
+    });
+  });
+
   describe('checkId', () => {
     it('delegates to the provider and echoes the request identifiers, including the avatar', async () => {
       checkIdMock.mockResolvedValue({

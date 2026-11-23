@@ -28,7 +28,10 @@ import {
   CUSTOM_AMOUNT_EXTRA_COIN_PER_MILLE,
   MIN_CUSTOM_AMOUNT_RUPIAH,
 } from './custom-amount-pricing.util';
-import { PaymentStatus } from '../transactions/entities/transaction.entity';
+import {
+  PaymentStatus,
+  Transaction,
+} from '../transactions/entities/transaction.entity';
 import {
   effectivePaymentStatus,
   isManualPaymentMethod,
@@ -323,35 +326,10 @@ export class TopupService {
     }
 
     if (injectResult.success) {
-      // The bonus coin is charged to whichever of the affiliate / super
-      // affiliate earns the bigger gross commission (tie -> affiliate), so
-      // the SA is credited first to settle who absorbs it.
-      let affiliateCommission = '0.00';
-      let superAffiliateCommission = '0.00';
-      if (transaction.referralCode) {
-        const sa =
-          await this.superAffiliatesService.creditCommissionForTransaction({
-            referralCode: transaction.referralCode,
-            transactionId: transaction.id,
-            grossAmount: transaction.grossAmount,
-            bonusDeduction: bonusCoin.toFixed(2),
-            affiliateGross: await this.affiliatesService.grossCommission(
-              transaction.referralCode,
-              transaction.grossAmount,
-            ),
-          });
-        superAffiliateCommission = sa.amount;
-        affiliateCommission =
-          await this.affiliatesService.creditCommissionForTransaction({
-            referralCode: transaction.referralCode,
-            transactionId: transaction.id,
-            originalAmount: transaction.grossAmount,
-            bonusDeduction: sa.bonusCharged ? '0.00' : bonusCoin.toFixed(2),
-          });
-      }
-      const commissionPaid = (
-        Number(affiliateCommission) + Number(superAffiliateCommission)
-      ).toFixed(2);
+      const commissionPaid = await this.creditReferralCommission(
+        transaction,
+        bonusCoin,
+      );
 
       let linkQuFee = '0.00';
       try {
@@ -382,6 +360,44 @@ export class TopupService {
         providerFee: linkQuFee,
       });
     }
+  }
+
+  /**
+   * Credits the affiliate and super affiliate for a paid, delivered
+   * transaction and returns their total (0.00 without a referral code).
+   * Shared by the LinkQu webhook and the manual-order Approve; LinkQu's fee
+   * and platform revenue stay in handleInvoicePaid.
+   */
+  async creditReferralCommission(
+    transaction: Pick<Transaction, 'id' | 'referralCode' | 'grossAmount'>,
+    bonusCoin: number,
+  ): Promise<string> {
+    if (!transaction.referralCode) {
+      return '0.00';
+    }
+    // The bonus coin is charged to whichever of the affiliate / super
+    // affiliate earns the bigger gross commission (tie -> affiliate), so
+    // the SA is credited first to settle who absorbs it.
+    const sa = await this.superAffiliatesService.creditCommissionForTransaction(
+      {
+        referralCode: transaction.referralCode,
+        transactionId: transaction.id,
+        grossAmount: transaction.grossAmount,
+        bonusDeduction: bonusCoin.toFixed(2),
+        affiliateGross: await this.affiliatesService.grossCommission(
+          transaction.referralCode,
+          transaction.grossAmount,
+        ),
+      },
+    );
+    const affiliateCommission =
+      await this.affiliatesService.creditCommissionForTransaction({
+        referralCode: transaction.referralCode,
+        transactionId: transaction.id,
+        originalAmount: transaction.grossAmount,
+        bonusDeduction: sa.bonusCharged ? '0.00' : bonusCoin.toFixed(2),
+      });
+    return (Number(affiliateCommission) + Number(sa.amount)).toFixed(2);
   }
 
   /**
