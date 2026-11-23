@@ -13,9 +13,11 @@ import {
   AdminAccountRow,
   isActiveAdmin,
 } from '../auth/active-admin.guard';
+import {
+  ManualPaymentMethod,
+  PaymentMethod,
+} from '../transactions/entities/transaction.entity';
 import { DeviceToken } from './entities/device-token.entity';
-
-export type ManualPaymentMethod = 'manual_qris' | 'manual_transfer';
 
 /** The fields of a manual-order transaction the notification needs. */
 export interface ManualOrderNotice {
@@ -26,8 +28,8 @@ export interface ManualOrderNotice {
 }
 
 const METHOD_LABEL: Record<ManualPaymentMethod, string> = {
-  manual_qris: 'QRIS',
-  manual_transfer: 'Transfer',
+  [PaymentMethod.MANUAL_QRIS]: 'QRIS',
+  [PaymentMethod.MANUAL_TRANSFER]: 'Transfer',
 };
 
 /** FCM says the app was uninstalled / the token is garbage - drop it. */

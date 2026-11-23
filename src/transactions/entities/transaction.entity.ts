@@ -7,13 +7,29 @@ import {
   PrimaryColumn,
 } from 'typeorm';
 import { Product } from '../../products/entities/product.entity';
+import { User } from '../../users/entities/user.entity';
 
 export enum PaymentStatus {
   PENDING = 'pending',
   PAID = 'paid',
   FAILED = 'failed',
   EXPIRED = 'expired',
+  /** Manual order turned down by an admin (reject_reason may say why). */
+  REJECTED = 'rejected',
+  /** Manual order cancelled by the customer before confirming payment. */
+  CANCELLED = 'cancelled',
 }
+
+export enum PaymentMethod {
+  LINKQU = 'linkqu',
+  /** Static QRIS image uploaded by the superadmin, checked by an admin. */
+  MANUAL_QRIS = 'manual_qris',
+  /** Bank transfer to platform_settings.manual_bank_accounts, checked by an admin. */
+  MANUAL_TRANSFER = 'manual_transfer',
+}
+
+export type ManualPaymentMethod =
+  PaymentMethod.MANUAL_QRIS | PaymentMethod.MANUAL_TRANSFER;
 
 export enum ProviderStatus {
   PENDING = 'pending',
@@ -168,6 +184,59 @@ export class Transaction {
 
   @Column({ name: 'completed_at', type: 'timestamptz', nullable: true })
   completedAt: Date | null;
+
+  @Column({
+    name: 'payment_method',
+    type: 'enum',
+    enum: PaymentMethod,
+    default: PaymentMethod.LINKQU,
+  })
+  paymentMethod: PaymentMethod;
+
+  /** Manual orders only: 1-500, added to grossAmount and to coinAmount. */
+  @Column({ name: 'unique_code', type: 'int', nullable: true })
+  uniqueCode: number | null;
+
+  /**
+   * SHA-256 (hex) of the manual order's payment_token, which only the
+   * customer's browser holds. select: false keeps it out of every listing
+   * (GET /admin/transactions spreads the entity); load it explicitly.
+   */
+  @Column({
+    name: 'payment_token_hash',
+    type: 'varchar',
+    nullable: true,
+    select: false,
+  })
+  paymentTokenHash: string | null;
+
+  /** When the customer pressed "Saya sudah bayar". A confirmed order never expires. */
+  @Column({
+    name: 'customer_confirmed_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  customerConfirmedAt: Date | null;
+
+  /** Admin/superadmin who approved or rejected the manual order. */
+  @Column({ name: 'handled_by', type: 'bigint', nullable: true })
+  handledBy: string | null;
+
+  @ManyToOne(() => User, { nullable: true })
+  @JoinColumn({ name: 'handled_by' })
+  handler: User | null;
+
+  @Column({ name: 'handled_at', type: 'timestamptz', nullable: true })
+  handledAt: Date | null;
+
+  /** Optional, shown to the customer on the status page. */
+  @Column({
+    name: 'reject_reason',
+    type: 'varchar',
+    length: 200,
+    nullable: true,
+  })
+  rejectReason: string | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt: Date;

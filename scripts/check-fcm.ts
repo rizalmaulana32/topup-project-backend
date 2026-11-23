@@ -15,6 +15,7 @@ import {
   buildManualOrderMessage,
   parseServiceAccount,
 } from '../src/notifications/notifications.service';
+import { PaymentMethod } from '../src/transactions/entities/transaction.entity';
 
 dotenv.config({ quiet: true });
 
@@ -44,7 +45,7 @@ async function main() {
       id: 'TRX-TEST-FCM',
       grossAmount: '50137.00',
       targetUserId: '1000007',
-      paymentMethod: 'manual_qris',
+      paymentMethod: PaymentMethod.MANUAL_QRIS,
     }),
     token,
   });

@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { In, Repository } from 'typeorm';
+import { PaymentMethod } from '../transactions/entities/transaction.entity';
 import { UserRole, UserStatus } from '../users/entities/user.entity';
 import { DevicesController } from './devices.controller';
 import { DeviceToken } from './entities/device-token.entity';
@@ -38,7 +39,7 @@ const ORDER = {
   id: 'TRX-20261123-0123',
   grossAmount: '50137.00',
   targetUserId: '1000007',
-  paymentMethod: 'manual_qris' as const,
+  paymentMethod: PaymentMethod.MANUAL_QRIS as const,
 };
 
 const row = (
@@ -100,7 +101,7 @@ describe('buildManualOrderMessage', () => {
     const message = buildManualOrderMessage({
       ...ORDER,
       grossAmount: '1250499.00',
-      paymentMethod: 'manual_transfer',
+      paymentMethod: PaymentMethod.MANUAL_TRANSFER,
     });
     expect(message.notification).toEqual({
       title: 'Pembayaran manual perlu dicek',
