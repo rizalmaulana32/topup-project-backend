@@ -1,8 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class AddProviderFeeToTransactions1791000000000
-  implements MigrationInterface
-{
+export class AddProviderFeeToTransactions1791000000000 implements MigrationInterface {
   name = 'AddProviderFeeToTransactions1791000000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {

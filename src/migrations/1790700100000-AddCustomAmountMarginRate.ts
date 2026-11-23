@@ -1,8 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class AddCustomAmountMarginRate1790700100000
-  implements MigrationInterface
-{
+export class AddCustomAmountMarginRate1790700100000 implements MigrationInterface {
   name = 'AddCustomAmountMarginRate1790700100000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {

@@ -267,7 +267,7 @@ describe('AffiliatesService', () => {
         user: { status: UserStatus.ACTIVE },
       });
       createUserMock.mockResolvedValue({ id: '1', email: 'ana@example.com' });
-      profileCreateMock.mockImplementation((entity) => entity);
+      profileCreateMock.mockImplementation((entity: unknown) => entity);
 
       await service.register({ ...registerDto, referral_code: 'ADM-ABC123' });
 
@@ -703,7 +703,9 @@ describe('AffiliatesService', () => {
         '42',
         expect.any(String),
       );
-      const hashUsed = updatePasswordHashMock.mock.calls[0][1] as string;
+      const [[, hashUsed]] = updatePasswordHashMock.mock.calls as [
+        [string, string],
+      ];
       expect(hashUsed).not.toBe('a-new-secret-password');
       expect(hashUsed.startsWith('$2b$')).toBe(true);
     });

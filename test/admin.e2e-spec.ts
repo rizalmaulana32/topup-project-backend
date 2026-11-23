@@ -560,7 +560,7 @@ describe('Admin (e2e)', () => {
       createResponse.body as { data: { id: number; is_active: boolean } }
     ).data;
     expect(created).toEqual({
-      id: expect.any(Number),
+      id: expect.any(Number) as number,
       min_amount: 100000,
       max_amount: 350000,
       bonus_percent: 0.5,

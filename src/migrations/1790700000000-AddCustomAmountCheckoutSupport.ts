@@ -6,9 +6,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * cost_basis carry the computed payout + cost basis directly on the
  * transaction row for the transactions that have no product.
  */
-export class AddCustomAmountCheckoutSupport1790700000000
-  implements MigrationInterface
-{
+export class AddCustomAmountCheckoutSupport1790700000000 implements MigrationInterface {
   name = 'AddCustomAmountCheckoutSupport1790700000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {

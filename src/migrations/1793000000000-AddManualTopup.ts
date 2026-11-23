@@ -44,7 +44,9 @@ export class AddManualTopup1793000000000 implements MigrationInterface {
       `ALTER TABLE "manual_topup_sends" DROP CONSTRAINT "FK_manual_topup_sends_manual_topup_id"`,
     );
     await queryRunner.query(`DROP TABLE "manual_topup_sends"`);
-    await queryRunner.query(`DROP TYPE "public"."manual_topup_sends_status_enum"`);
+    await queryRunner.query(
+      `DROP TYPE "public"."manual_topup_sends_status_enum"`,
+    );
 
     await queryRunner.query(`DROP TABLE "manual_topups"`);
     await queryRunner.query(`DROP TYPE "public"."manual_topups_status_enum"`);

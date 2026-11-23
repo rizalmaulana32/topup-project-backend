@@ -11,9 +11,9 @@ describe('TransactionsService.markPaid', () => {
 
     await expect(service.markPaid('TRX-1')).resolves.toBe(true);
 
-    const where = update.mock.calls[0][0] as {
-      paymentStatus: { value: PaymentStatus[] };
-    };
+    const [[where]] = update.mock.calls as [
+      [{ paymentStatus: { value: PaymentStatus[] } }],
+    ];
     expect(where.paymentStatus.value).toEqual([
       PaymentStatus.PENDING,
       PaymentStatus.EXPIRED,

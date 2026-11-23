@@ -1,8 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class AddCustomerDiscountMinAmount1792500000000
-  implements MigrationInterface
-{
+export class AddCustomerDiscountMinAmount1792500000000 implements MigrationInterface {
   name = 'AddCustomerDiscountMinAmount1792500000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {

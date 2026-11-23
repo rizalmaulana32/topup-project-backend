@@ -53,8 +53,8 @@ describe('ManualTopupService', () => {
       andWhere: () => claimQb,
       execute: claimExecuteMock,
     };
-    manualTopupCreateMock = jest.fn((entity) => entity);
-    manualTopupSaveMock = jest.fn((entity) =>
+    manualTopupCreateMock = jest.fn((entity: unknown) => entity);
+    manualTopupSaveMock = jest.fn((entity: { id?: string }) =>
       Promise.resolve({ ...entity, id: entity.id ?? 'MTU-TEST' }),
     );
 
@@ -97,14 +97,18 @@ describe('ManualTopupService', () => {
     } as unknown as Repository<ManualTopup>;
     sendUpdateMock = jest.fn().mockResolvedValue(undefined);
     const sendRepository = {
-      create: jest.fn((entity) => entity),
+      create: jest.fn((entity: unknown) => entity),
       save: jest.fn((entity: object) =>
         Promise.resolve({ ...entity, id: 'SEND-1' }),
       ),
       update: sendUpdateMock,
     } as unknown as Repository<ManualTopupSend>;
     const txManager = {
-      update: (entity: unknown, criteria: unknown, changes: unknown) =>
+      update: (
+        entity: unknown,
+        criteria: unknown,
+        changes: unknown,
+      ): unknown =>
         entity === ManualTopupSend
           ? sendUpdateMock(criteria, changes)
           : manualTopupUpdateMock(criteria, changes),
@@ -223,7 +227,7 @@ describe('ManualTopupService', () => {
       expect(injectCoinMock).toHaveBeenCalledWith(
         expect.objectContaining({ targetUserId: '12345', coin: 10000 }),
       );
-      const saved = manualTopupSaveMock.mock.calls[0][0];
+      const [[saved]] = manualTopupSaveMock.mock.calls as [[ManualTopup]];
       expect(saved.amountPerSend).toBe('10000.00');
       expect(saved.intervalSeconds).toBeNull();
     });
@@ -241,7 +245,7 @@ describe('ManualTopupService', () => {
         createdBy: '1',
       });
 
-      const saved = manualTopupSaveMock.mock.calls[0][0];
+      const [[saved]] = manualTopupSaveMock.mock.calls as [[ManualTopup]];
       expect(saved.customerName).toBe('Player_12345');
     });
 
@@ -284,7 +288,7 @@ describe('ManualTopupService', () => {
             createdBy: '1',
             momoUserId: '12345',
             totalAmount: '10000.00',
-          }),
+          }) as unknown,
         }),
       );
     });
