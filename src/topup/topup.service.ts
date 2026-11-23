@@ -124,7 +124,8 @@ export class TopupService {
     };
   }
 
-  private isManualQrisShown(settings: PlatformSettings): boolean {
+  /** Also decides whether checkout-manual accepts manual_qris. */
+  isManualQrisShown(settings: PlatformSettings): boolean {
     return settings.manualQrisEnabled && settings.manualQrisMimeType !== null;
   }
 

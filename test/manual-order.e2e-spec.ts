@@ -1,4 +1,9 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  BadRequestException,
+  INestApplication,
+  ValidationPipe,
+} from '@nestjs/common';
+import { createHash } from 'crypto';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
 import * as bcrypt from 'bcrypt';
@@ -231,9 +236,221 @@ describe('Manual orders (e2e)', () => {
     });
   });
 
-  // Used by later describe blocks.
-  void PNG;
-  void ip;
-  void ageOrder;
+  type Body<T = Record<string, unknown>> = { data: T };
+  type ErrorBody = {
+    statusCode: number;
+    code: string;
+    message: string;
+    data?: Record<string, unknown>;
+  };
+
+  const checkout = (body: Record<string, unknown>, fromIp = ip()) =>
+    http()
+      .post('/api/v1/topup/checkout-manual')
+      .set('CF-Connecting-IP', fromIp)
+      .send({ payment_method: 'manual_qris', ...body });
+
+  /** Fills codes 1..500 of `amount` with live filler orders, except `free`. */
+  const fillCodes = (amount: number, free: number[]) =>
+    dataSource.query(
+      `INSERT INTO transactions (id, target_user_id, gross_amount, payment_status, provider_status, payment_method, unique_code)
+       SELECT 'TRX-FILL-' || $1 || '-' || g, 'filler', $1::int + g, 'pending', 'pending', 'manual_qris', g
+       FROM generate_series(1, 500) g WHERE g <> ALL($2::int[])`,
+      [amount, free],
+    );
+  const dropFillers = () =>
+    dataSource.query(`DELETE FROM transactions WHERE id LIKE 'TRX-FILL-%'`);
+
+  describe('checkout-manual', () => {
+    beforeAll(async () => {
+      await http()
+        .post('/api/v1/admin/settings/manual-qris')
+        .set(asSuperadmin)
+        .attach('file', PNG, 'qris.png')
+        .expect(201);
+      await http()
+        .patch('/api/v1/admin/settings')
+        .set(asSuperadmin)
+        .send({
+          manual_qris_enabled: true,
+          custom_amount_extra_coin_enabled: true,
+        })
+        .expect(200);
+    });
+
+    afterEach(() => dropFillers());
+
+    it('creates an order whose unique code is in gross and coin, without extra coin', async () => {
+      const res = await checkout({
+        amount: 50000,
+        target_user_id: '2000001',
+      }).expect(201);
+      const data = (res.body as Body).data;
+      const code = data.unique_code as number;
+      expect(Number.isInteger(code)).toBe(true);
+      expect(code).toBeGreaterThanOrEqual(1);
+      expect(code).toBeLessThanOrEqual(500);
+      expect(data).toEqual({
+        transaction_id: expect.stringMatching(/^TRX-\d{8}-\d{4}$/) as string,
+        payment_token: expect.stringMatching(/^[A-Za-z0-9_-]{43,}$/) as string,
+        payment_method: 'manual_qris',
+        amount: '50000.00',
+        unique_code: code,
+        gross_amount: (50000 + code).toFixed(2),
+        // No tiers, margin 0, and no 0.7% extra even though it is switched on.
+        coin_amount: (50000 + code).toFixed(2),
+        bonus_coin: '0.00',
+        expires_at: expect.any(String) as string,
+      });
+
+      const [row] = (await dataSource.query(
+        `SELECT created_at, payment_token_hash, payment_method, payment_status FROM transactions WHERE id = $1`,
+        [data.transaction_id],
+      )) as {
+        created_at: Date;
+        payment_token_hash: string;
+        payment_method: string;
+        payment_status: string;
+      }[];
+      expect(row.payment_method).toBe('manual_qris');
+      expect(row.payment_status).toBe('pending');
+      expect(row.payment_token_hash).toBe(
+        createHash('sha256')
+          .update(data.payment_token as string)
+          .digest('hex'),
+      );
+      expect(
+        new Date(data.expires_at as string).getTime() -
+          row.created_at.getTime(),
+      ).toBe(10 * 60_000);
+    });
+
+    it('rejects a disabled method with 400 MANUAL_METHOD_DISABLED', async () => {
+      await http()
+        .patch('/api/v1/admin/settings')
+        .set(asSuperadmin)
+        .send({ manual_bank_accounts: [] })
+        .expect(200);
+      const res = await checkout({
+        amount: 50000,
+        target_user_id: '2000002',
+        payment_method: 'manual_transfer',
+      }).expect(400);
+      expect((res.body as ErrorBody).code).toBe('MANUAL_METHOD_DISABLED');
+      await http()
+        .patch('/api/v1/admin/settings')
+        .set(asSuperadmin)
+        .send({
+          manual_bank_accounts: [
+            {
+              bank_name: 'BCA',
+              account_number: '1234567890',
+              account_holder: 'PT Contoh',
+            },
+          ],
+        })
+        .expect(200);
+    });
+
+    it('lets only one of two concurrent checkouts take the last free total', async () => {
+      await fillCodes(70000, [500]);
+      const [a, b] = await Promise.all([
+        checkout({ amount: 70000, target_user_id: '2000003' }),
+        checkout({ amount: 70000, target_user_id: '2000004' }),
+      ]);
+      const statuses = [a.status, b.status].sort();
+      expect(statuses).toEqual([201, 503]);
+      const ok = a.status === 201 ? a : b;
+      const full = a.status === 201 ? b : a;
+      expect((ok.body as Body).data.gross_amount).toBe('70500.00');
+      expect((full.body as ErrorBody).code).toBe('UNIQUE_CODE_EXHAUSTED');
+    });
+
+    it('treats expired orders younger than 24h as taken, older ones as free', async () => {
+      await fillCodes(80000, []);
+      await dataSource.query(
+        `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-499'`,
+      );
+      await dataSource.query(
+        `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '25 hours' WHERE id = 'TRX-FILL-80000-1'`,
+      );
+      await dataSource.query(
+        `UPDATE transactions SET payment_status = 'rejected' WHERE id = 'TRX-FILL-80000-250'`,
+      );
+      const codes: number[] = [];
+      for (const id of ['2000005', '2000006']) {
+        const res = await checkout({
+          amount: 80000,
+          target_user_id: id,
+        }).expect(201);
+        codes.push((res.body as Body).data.unique_code as number);
+      }
+      expect(codes.sort((x, y) => x - y)).toEqual([1, 250]);
+      const third = await checkout({
+        amount: 80000,
+        target_user_id: '2000007',
+      }).expect(503);
+      expect((third.body as ErrorBody).code).toBe('UNIQUE_CODE_EXHAUSTED');
+    });
+
+    it('rejects a second running order for the same Momo ID with 409 ACTIVE_MANUAL_ORDER', async () => {
+      const first = await checkout({
+        amount: 50000,
+        target_user_id: '2000008',
+      }).expect(201);
+      const firstData = (first.body as Body).data;
+      const res = await checkout({
+        amount: 90000,
+        target_user_id: '2000008',
+      }).expect(409);
+      const body = res.body as ErrorBody;
+      expect(body.code).toBe('ACTIVE_MANUAL_ORDER');
+      expect(body.data).toEqual({
+        transaction_id: firstData.transaction_id,
+        gross_amount: firstData.gross_amount,
+        payment_method: 'manual_qris',
+        expires_at: firstData.expires_at,
+        customer_confirmed: false,
+      });
+    });
+
+    it('allows a new order once the old one is past its 10 minutes unconfirmed', async () => {
+      const first = await checkout({
+        amount: 50000,
+        target_user_id: '2000009',
+      }).expect(201);
+      await ageOrder(
+        (first.body as Body).data.transaction_id as string,
+        '11 minutes',
+      );
+      await checkout({ amount: 50000, target_user_id: '2000009' }).expect(201);
+    });
+
+    it('checks the Momo ID with the provider', async () => {
+      provider.checkId.mockRejectedValueOnce(
+        new BadRequestException('User not found'),
+      );
+      await checkout({ amount: 50000, target_user_id: '2000010' }).expect(400);
+      expect(provider.checkId).toHaveBeenLastCalledWith(
+        '',
+        '2000010',
+        undefined,
+      );
+    });
+
+    it('throttles the 6th checkout from one IP within 10 minutes', async () => {
+      const sameIp = '203.0.113.77';
+      const statuses: number[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        const res = await checkout(
+          { amount: 50000, target_user_id: `20001${i}` },
+          sameIp,
+        );
+        statuses.push(res.status);
+      }
+      expect(statuses).toEqual([201, 201, 201, 201, 201, 429]);
+    });
+  });
+
   void adminUserId;
 });
