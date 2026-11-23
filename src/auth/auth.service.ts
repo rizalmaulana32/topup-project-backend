@@ -1,7 +1,7 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { User } from '../users/entities/user.entity';
+import { User, UserStatus } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { JwtPayload } from './types/jwt-payload';
 
@@ -64,6 +64,11 @@ export class AuthService {
     const user = await this.usersService.findByIdOrFail(payload.sub);
     if (!user) {
       throw new UnauthorizedException('User no longer exists');
+    }
+    // A deleted admin/affiliate is set inactive; their refresh token stops here
+    // instead of living out its 7 days (the admin app refreshes continuously).
+    if (user.status === UserStatus.INACTIVE) {
+      throw new UnauthorizedException('Account is inactive');
     }
 
     const accessToken = this.jwtService.sign(

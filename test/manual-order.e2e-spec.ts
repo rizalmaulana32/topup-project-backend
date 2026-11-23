@@ -4,6 +4,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
+import * as ExcelJS from 'exceljs';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
 import * as bcrypt from 'bcrypt';
@@ -1228,6 +1229,67 @@ describe('Manual orders (e2e)', () => {
           manual_status: 'rejected',
         },
       });
+    });
+  });
+
+  describe('admin transactions', () => {
+    it('filters by payment_method and never exposes the token hash', async () => {
+      const manualOrder = await newOrder('6000001');
+      const manual = (
+        await http()
+          .get(
+            '/api/v1/admin/transactions?payment_method=manual_qris&limit=100',
+          )
+          .set(asSuperadmin)
+          .expect(200)
+      ).body as Body<{ items: Record<string, unknown>[] }>;
+      expect(manual.data.items.length).toBeGreaterThan(0);
+      expect(
+        manual.data.items.every((t) => t.paymentMethod === 'manual_qris'),
+      ).toBe(true);
+      expect(manual.data.items.map((t) => t.id)).toContain(manualOrder.id);
+
+      const all = (
+        await http()
+          .get('/api/v1/admin/transactions?limit=100')
+          .set(asSuperadmin)
+          .expect(200)
+      ).body as Body<{ items: Record<string, unknown>[] }>;
+      const methods = new Set(all.data.items.map((t) => t.paymentMethod));
+      expect(methods).toEqual(new Set(['linkqu', 'manual_qris']));
+      for (const item of all.data.items) {
+        expect(Object.keys(item)).not.toContain('paymentTokenHash');
+      }
+
+      await http()
+        .get('/api/v1/admin/transactions?payment_method=bitcoin')
+        .set(asSuperadmin)
+        .expect(400);
+    });
+
+    it('exports the payment method in a "Metode" column', async () => {
+      const o = await newOrder('6000002');
+      await http()
+        .post(`/api/v1/admin/manual-orders/${o.id}/approve`)
+        .set(asSuperadmin)
+        .expect(201);
+      const res = await http()
+        .get('/api/v1/admin/transactions/export?target_user_id=6000002')
+        .set(asSuperadmin)
+        .buffer(true)
+        .parse((response, done) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (chunk: Buffer) => chunks.push(chunk));
+          response.on('end', () => done(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(res.body as Buffer);
+      const sheet = workbook.worksheets[0];
+      const header = (sheet.getRow(1).values as unknown[]).slice(1);
+      const column = header.indexOf('Metode') + 1;
+      expect(column).toBeGreaterThan(0);
+      expect(sheet.getRow(2).getCell(column).value).toBe('manual_qris');
     });
   });
 

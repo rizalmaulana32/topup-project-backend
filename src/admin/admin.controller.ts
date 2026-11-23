@@ -803,7 +803,7 @@ export class AdminController {
   @Get('transactions/export')
   @ApiOperation({
     summary:
-      'Download the successful (paid) transactions as an .xlsx file. Filters: date_from/date_to, referral_code, target_user_id, amount_min/amount_max, as in GET /transactions; status is always paid, and limit/offset are ignored (max 10000 rows, newest first). Built in memory per request, nothing is stored on the server.',
+      'Download the successful (paid) transactions as an .xlsx file. Filters: date_from/date_to, referral_code, target_user_id, amount_min/amount_max, payment_method, as in GET /transactions; status is always paid, and limit/offset are ignored (max 10000 rows, newest first). Built in memory per request, nothing is stored on the server.',
   })
   async exportTransactions(
     @Query() query: ListTransactionsDto,
@@ -811,6 +811,7 @@ export class AdminController {
     const result = await this.transactionsService.findAll({
       // Only successful transactions are exported (client request, 2026-11-07).
       status: PaymentStatus.PAID,
+      paymentMethod: query.payment_method,
       dateFrom: query.date_from,
       dateTo: query.date_to,
       referralCode: query.referral_code,
@@ -840,6 +841,7 @@ export class AdminController {
         provider_fee: toNumber(t.providerFee),
         cost_basis: toNumber(t.costBasis),
         payment_status: t.paymentStatus,
+        payment_method: t.paymentMethod,
         provider_status: t.providerStatus,
         linkqu_reference: t.linkQuReference,
       })),
@@ -847,10 +849,14 @@ export class AdminController {
   }
 
   @Get('transactions')
-  @ApiOperation({ summary: 'Monitor transactions' })
+  @ApiOperation({
+    summary:
+      'Monitor transactions. payment_method=linkqu|manual_qris|manual_transfer filters by how it was paid; each item carries paymentMethod.',
+  })
   async listTransactions(@Query() query: ListTransactionsDto) {
     const result = await this.transactionsService.findAll({
       status: query.status,
+      paymentMethod: query.payment_method,
       dateFrom: query.date_from,
       dateTo: query.date_to,
       referralCode: query.referral_code,
@@ -1274,6 +1280,7 @@ const TRANSACTION_EXPORT_COLUMNS: [string, string][] = [
   ['provider_fee', 'Provider Fee'],
   ['cost_basis', 'Cost Basis'],
   ['payment_status', 'Payment Status'],
+  ['payment_method', 'Metode'],
   ['provider_status', 'Provider Status'],
   ['linkqu_reference', 'LinkQu Reference'],
 ];

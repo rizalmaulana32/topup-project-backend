@@ -9,7 +9,10 @@ import {
   Max,
   Min,
 } from 'class-validator';
-import { PaymentStatus } from '../../transactions/entities/transaction.entity';
+import {
+  PaymentMethod,
+  PaymentStatus,
+} from '../../transactions/entities/transaction.entity';
 
 // "sukses"/"success" accepted as aliases for "paid" - the stored status
 // value is "paid" (matches PaymentStatus.PAID), but that's not the term an
@@ -28,6 +31,11 @@ export class ListTransactionsDto {
   )
   @IsEnum(PaymentStatus)
   status?: PaymentStatus;
+
+  /** linkqu | manual_qris | manual_transfer. */
+  @IsOptional()
+  @IsEnum(PaymentMethod)
+  payment_method?: PaymentMethod;
 
   /**
    * Ignored: fixed products were removed (2026-11-09). Still accepted so an

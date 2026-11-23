@@ -4,6 +4,7 @@ import { In, IsNull, Not, Repository } from 'typeorm';
 import { insertWithOrderId } from '../common/utils/id-generator.util';
 import { whereJakartaDate } from '../common/utils/list-query.util';
 import {
+  PaymentMethod,
   PaymentStatus,
   ProviderStatus,
   Transaction,
@@ -85,6 +86,7 @@ export class TransactionsService {
 
   async findAll(params: {
     status?: PaymentStatus;
+    paymentMethod?: PaymentMethod;
     dateFrom?: string;
     dateTo?: string;
     referralCode?: string;
@@ -106,6 +108,11 @@ export class TransactionsService {
 
     if (params.status) {
       query.andWhere('t.payment_status = :status', { status: params.status });
+    }
+    if (params.paymentMethod) {
+      query.andWhere('t.payment_method = :paymentMethod', {
+        paymentMethod: params.paymentMethod,
+      });
     }
     whereJakartaDate(query, 't.created_at', params.dateFrom, params.dateTo);
     if (params.referralCode) {
