@@ -469,6 +469,7 @@ export class AdminController {
         admin_account_holder: settings.adminAccountHolder,
         manual_qris_enabled: settings.manualQrisEnabled,
         has_manual_qris: settings.manualQrisMimeType !== null,
+        manual_bank_accounts: settings.manualBankAccounts,
       },
     };
   }
@@ -491,6 +492,7 @@ export class AdminController {
       adminAccountNumber: dto.admin_account_number,
       adminAccountHolder: dto.admin_account_holder,
       manualQrisEnabled: dto.manual_qris_enabled,
+      manualBankAccounts: dto.manual_bank_accounts,
     });
     return {
       success: true,
@@ -507,6 +509,7 @@ export class AdminController {
         admin_account_holder: settings.adminAccountHolder,
         manual_qris_enabled: settings.manualQrisEnabled,
         has_manual_qris: settings.manualQrisMimeType !== null,
+        manual_bank_accounts: settings.manualBankAccounts,
       },
     };
   }

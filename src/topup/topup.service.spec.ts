@@ -237,6 +237,7 @@ describe('TopupService', () => {
         customAmountExtraCoinEnabled: true,
         manualQrisEnabled: false,
         manualQrisMimeType: null,
+        manualBankAccounts: [],
       } as any);
 
       await expect(service.getPublicConfig()).resolves.toEqual({
@@ -245,6 +246,29 @@ describe('TopupService', () => {
         min_custom_amount: 10000,
         manual_qris_enabled: false,
         manual_qris_url: null,
+        manual_transfer_enabled: false,
+        manual_bank_accounts: [],
+        manual_order_expiry_minutes: 10,
+      });
+    });
+
+    it('offers manual transfer exactly when bank accounts are set', async () => {
+      const accounts = [
+        {
+          bank_name: 'BCA',
+          account_number: '1234567890',
+          account_holder: 'PT Contoh',
+        },
+      ];
+      settingsService.get.mockResolvedValue({
+        manualQrisEnabled: false,
+        manualQrisMimeType: null,
+        manualBankAccounts: accounts,
+      } as any);
+
+      await expect(service.getPublicConfig()).resolves.toMatchObject({
+        manual_transfer_enabled: true,
+        manual_bank_accounts: accounts,
       });
     });
 
@@ -253,6 +277,7 @@ describe('TopupService', () => {
       settingsService.get.mockResolvedValue({
         manualQrisEnabled: true,
         manualQrisMimeType: 'image/png',
+        manualBankAccounts: [],
         updatedAt,
       } as any);
       await expect(service.getPublicConfig()).resolves.toMatchObject({
@@ -263,6 +288,7 @@ describe('TopupService', () => {
       settingsService.get.mockResolvedValue({
         manualQrisEnabled: true,
         manualQrisMimeType: null,
+        manualBankAccounts: [],
         updatedAt,
       } as any);
       await expect(service.getPublicConfig()).resolves.toMatchObject({

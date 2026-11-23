@@ -1,7 +1,10 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { PlatformSettings } from './entities/platform-settings.entity';
+import {
+  ManualBankAccount,
+  PlatformSettings,
+} from './entities/platform-settings.entity';
 
 const SETTINGS_ROW_ID = 1;
 
@@ -53,6 +56,7 @@ export class SettingsService {
     adminAccountNumber?: string;
     adminAccountHolder?: string;
     manualQrisEnabled?: boolean;
+    manualBankAccounts?: ManualBankAccount[];
   }): Promise<PlatformSettings> {
     const current = await this.get();
 
@@ -91,6 +95,14 @@ export class SettingsService {
     }
     if (params.manualQrisEnabled !== undefined) {
       current.manualQrisEnabled = params.manualQrisEnabled;
+    }
+    if (params.manualBankAccounts !== undefined) {
+      // Copied field by field: the DTO instances must not leak into jsonb.
+      current.manualBankAccounts = params.manualBankAccounts.map((a) => ({
+        bank_name: a.bank_name,
+        account_number: a.account_number,
+        account_holder: a.account_holder,
+      }));
     }
 
     return this.settingsRepository.save(current);

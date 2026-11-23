@@ -29,6 +29,7 @@ import {
   MIN_CUSTOM_AMOUNT_RUPIAH,
 } from './custom-amount-pricing.util';
 import { PaymentStatus } from '../transactions/entities/transaction.entity';
+import { MANUAL_ORDER_EXPIRY_MINUTES } from '../transactions/manual-order.util';
 
 @Injectable()
 export class TopupService {
@@ -117,6 +118,9 @@ export class TopupService {
       manual_qris_url: this.isManualQrisShown(settings)
         ? `/api/v1/topup/manual-qris?v=${settings.updatedAt.getTime()}`
         : null,
+      manual_transfer_enabled: settings.manualBankAccounts.length > 0,
+      manual_bank_accounts: settings.manualBankAccounts,
+      manual_order_expiry_minutes: MANUAL_ORDER_EXPIRY_MINUTES,
     };
   }
 
