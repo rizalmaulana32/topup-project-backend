@@ -94,6 +94,20 @@ Everything below is prefixed with `/api/v1`. Auth-protected routes need `Authori
 | `POST` | `/topup/checkout` | Start a purchase. Body: `{ product_id, target_user_id, target_zone_id?, affiliate_code? }`. Returns a Duitku invoice URL to pay. |
 | `GET` | `/topup/transactions/:id` | Check a transaction's status (useful after redirecting back from Duitku). Includes `admin_fee` — Duitku's own transaction fee, fetched live once a `duitku_reference` exists; `null` if not yet available or the lookup fails |
 
+### Manual orders — customer (public, no login needed)
+
+Manual payment (static QRIS or bank transfer) is a real order: a unique code (Rp 1–500) makes the total traceable on the bank statement, the customer presses "Saya sudah bayar", admin phones get a push, and an admin approves. Rules: PRD `2026-11-23-order-manual-design.md` (yaytopup_admin_mobile repo). Errors carry a `code`: `{ statusCode, code, message, data? }`.
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/topup/config` | Also returns `manual_qris_enabled`, `manual_qris_url`, `manual_transfer_enabled` (true iff bank accounts are set), `manual_bank_accounts`, `manual_order_expiry_minutes` (10) |
+| `POST` | `/topup/checkout-manual` | Body `{ amount, target_user_id, target_zone_id?, affiliate_code?, payment_method: manual_qris\|manual_transfer }`. 5 per 10 min per IP. Pricing = checkout-custom without the 0.7% extra coin; `gross_amount` and `coin_amount` both include `unique_code`. Returns `payment_token` once (only its SHA-256 is stored). `409 ACTIVE_MANUAL_ORDER` (one running order per Momo ID), `400 MANUAL_METHOD_DISABLED`, `503 UNIQUE_CODE_EXHAUSTED` |
+| `POST` | `/topup/transactions/:id/confirm-payment` | Body `{ payment_token }`, 10/min per IP, `200`. Once; within 10 minutes, or late on an order expired less than 24 h ago. Sends the FCM push. `403 INVALID_PAYMENT_TOKEN`, `409 ORDER_NOT_CONFIRMABLE` |
+| `POST` | `/topup/transactions/:id/cancel` | Body `{ payment_token }`, 10/min per IP, `200`. Only unconfirmed, within 10 minutes. `409 ORDER_NOT_CANCELLABLE` |
+| `GET` | `/topup/transactions/:id` | Also returns `payment_method`, `customer_confirmed_at`, `unique_code`, `reject_reason`; for manual orders `expired_at` = created + 10 min and an unconfirmed order past it already reads `expired` |
+
+Unconfirmed manual orders flip to `expired` after 10 minutes (cron every minute); confirmed ones never expire.
+
 ### Contact (public, no login needed)
 
 | Method | Path | What it does |
@@ -169,6 +183,19 @@ FCM tokens of the admin mobile app. An inactive user or an admin whose profile w
 |---|---|---|
 | `POST` | `/admin/devices` | Body `{ token, platform? }` (`platform` is `android`). Registers the caller's phone; a token registered to another account moves to the caller. → `{ registered: true }` |
 | `POST` | `/admin/devices/unregister` | Body `{ token }`. Removes the caller's token (on logout). Idempotent. → `{ unregistered: true }` |
+
+### Order Manual (role `superadmin` or `admin`)
+
+Same rules on web and the admin app. An inactive user or a deleted admin gets `403 ADMIN_INACTIVE`.
+
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/admin/manual-orders` | `?tab=awaiting_confirmation\|awaiting_payment\|expired\|paid\|rejected&mine=false&limit=20&offset=0` → `{ items, total, limit, offset, counts }`. `awaiting_confirmation` oldest confirmation first, other tabs newest first; `expired` only < 24 h; `mine=true` = handled by the caller (counts too) |
+| `GET` | `/admin/manual-orders/:id` | One order; `404` for LinkQu transactions and cancelled orders |
+| `POST` | `/admin/manual-orders/:id/approve` | Sends `coin_amount` (coin_sends source `MANUAL_ORDER`), credits referral commission like a LinkQu payment, no platform revenue. Role `admin`: charged to `coin_limit`. One atomic claim, so two approves send once. `409 ORDER_ALREADY_HANDLED / ORDER_NOT_APPROVABLE / DUPLICATE_COIN_SEND`, `400 INSUFFICIENT_COIN_LIMIT`, `502 COIN_SEND_REJECTED` (order and limit restored) / `COIN_SEND_UNKNOWN` (stays paid + provider failed; check Riwayat Kirim Koin) |
+| `POST` | `/admin/manual-orders/:id/reject` | Body `{ reason? }` (≤ 200 chars, shown to the customer). `409 ORDER_ALREADY_HANDLED / ORDER_NOT_REJECTABLE` |
+
+Superadmin extras: `GET/PATCH /admin/settings` carry `manual_bank_accounts` (max 5 `{ bank_name, account_number (digits), account_holder }`, PATCH replaces the list); `GET /admin/transactions` and its export filter on `payment_method`, items carry `paymentMethod`, the export has a `Metode` column. `POST /auth/refresh` answers `401` for an inactive user.
 
 ### Webhooks (Duitku calls these — you don't)
 

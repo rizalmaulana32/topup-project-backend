@@ -1292,6 +1292,4 @@ describe('Manual orders (e2e)', () => {
       expect(sheet.getRow(2).getCell(column).value).toBe('manual_qris');
     });
   });
-
-  void adminUserId;
 });
