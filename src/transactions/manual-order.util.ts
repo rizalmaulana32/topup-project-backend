@@ -170,6 +170,12 @@ export const LIVE_FOR_CODE_SQL = `(t.payment_status = 'pending' OR (t.payment_st
 /** Same rule as isHandleable. */
 export const HANDLEABLE_SQL = `((t.payment_status = 'pending' AND t.customer_confirmed_at IS NOT NULL) OR (t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}))`;
 
+/** §5.4: "Saya sudah bayar" - on time, or late on an order expired less than 24 h ago. */
+export const CONFIRMABLE_SQL = `t.customer_confirmed_at IS NULL AND t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}`;
+
+/** §6.5: what the expiry cron flips to expired (same rule as effectivePaymentStatus). */
+export const STALE_SQL = `${UNCONFIRMED_PENDING} AND t.created_at <= now() - ${EXPIRY}`;
+
 export const TAB_SQL: Record<ManualStatus, string> = {
   awaiting_confirmation: `t.payment_status = 'pending' AND t.customer_confirmed_at IS NOT NULL`,
   awaiting_payment: `${UNCONFIRMED_PENDING} AND t.created_at > now() - ${EXPIRY}`,

@@ -3,11 +3,14 @@ import {
   HttpStatus,
   Inject,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
 import { BonusTiersService } from '../bonus-tiers/bonus-tiers.service';
 import { codedError } from '../common/coded-error.util';
 import { insertWithOrderId } from '../common/utils/id-generator.util';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PROVIDER_TOP_UP_PORT } from '../provider/provider-top-up.port';
 import type { ProviderTopUpPort } from '../provider/provider-top-up.port';
 import { SettingsService } from '../settings/settings.service';
@@ -19,14 +22,20 @@ import {
   Transaction,
 } from '../transactions/entities/transaction.entity';
 import {
+  CONFIRMABLE_SQL,
+  effectivePaymentStatus,
+  isManualPaymentMethod,
   LIVE_FOR_CODE_SQL,
   MANUAL_SQL,
   manualExpiresAt,
   manualOrderPricing,
   MAX_UNIQUE_CODE,
   newPaymentToken,
+  paymentTokenMatches,
   pickUniqueCode,
   RUNNING_SQL,
+  STALE_SQL,
+  TAB_SQL,
 } from '../transactions/manual-order.util';
 import { CheckoutManualDto } from './dto/checkout-manual.dto';
 
@@ -38,7 +47,7 @@ interface RunningOrderRow {
   customer_confirmed_at: Date | null;
 }
 
-/** Customer side of manual orders (no login): checkout. */
+/** Customer side of manual orders (no login): checkout, confirm, cancel, expiry. */
 @Injectable()
 export class ManualCheckoutService {
   constructor(
@@ -48,6 +57,7 @@ export class ManualCheckoutService {
     private readonly settingsService: SettingsService,
     private readonly bonusTiersService: BonusTiersService,
     private readonly topupService: TopupService,
+    private readonly notificationsService: NotificationsService,
   ) {}
 
   async checkout(dto: CheckoutManualDto) {
@@ -155,5 +165,97 @@ export class ManualCheckoutService {
       bonus_coin: order.bonusCoin,
       expires_at: manualExpiresAt(order.createdAt),
     };
+  }
+
+  /** "Saya sudah bayar": once per order, on time or late (§5.4). Notifies admin phones. */
+  async confirmPayment(id: string, token: string) {
+    const order = await this.findWithToken(id, token);
+    const confirmed = await this.update(
+      `UPDATE transactions t SET payment_status = 'pending', customer_confirmed_at = now()
+       WHERE t.id = $1 AND ${MANUAL_SQL} AND ${CONFIRMABLE_SQL}`,
+      [id],
+    );
+    if (!confirmed) {
+      const current = await this.findWithToken(id, token);
+      throw codedError(
+        HttpStatus.CONFLICT,
+        'ORDER_NOT_CONFIRMABLE',
+        `Transaction ${id} can no longer be confirmed`,
+        {
+          payment_status: effectivePaymentStatus(current),
+          customer_confirmed_at: current.customerConfirmedAt,
+        },
+      );
+    }
+
+    if (isManualPaymentMethod(order.paymentMethod)) {
+      // Never throws; not awaited so FCM latency stays off this request.
+      void this.notificationsService.notifyManualOrderConfirmed({
+        id: order.id,
+        grossAmount: order.grossAmount,
+        targetUserId: order.targetUserId,
+        paymentMethod: order.paymentMethod,
+      });
+    }
+    return this.topupService.getTransactionStatus(id);
+  }
+
+  /** Only before confirming, within the 10 minutes (§5.7). */
+  async cancel(id: string, token: string) {
+    await this.findWithToken(id, token);
+    const cancelled = await this.update(
+      `UPDATE transactions t SET payment_status = 'cancelled'
+       WHERE t.id = $1 AND ${MANUAL_SQL} AND ${TAB_SQL.awaiting_payment}`,
+      [id],
+    );
+    if (!cancelled) {
+      throw codedError(
+        HttpStatus.CONFLICT,
+        'ORDER_NOT_CANCELLABLE',
+        `Transaction ${id} can no longer be cancelled`,
+      );
+    }
+    return this.topupService.getTransactionStatus(id);
+  }
+
+  /**
+   * §6.5. Every endpoint already treats these as expired by time; this only
+   * makes the stored status catch up. Confirmed orders never expire.
+   */
+  @Cron(CronExpression.EVERY_MINUTE)
+  async expireStaleOrders(): Promise<number> {
+    return this.update(
+      `UPDATE transactions t SET payment_status = 'expired' WHERE ${MANUAL_SQL} AND ${STALE_SQL}`,
+    );
+  }
+
+  /** 404 if missing; 403 unless the token matches (a LinkQu transaction has no token, so always 403). */
+  private async findWithToken(id: string, token: string): Promise<Transaction> {
+    const order = await this.dataSource
+      .getRepository(Transaction)
+      .createQueryBuilder('t')
+      .addSelect('t.paymentTokenHash')
+      .where('t.id = :id', { id })
+      .getOne();
+    if (!order) {
+      throw new NotFoundException(`Transaction ${id} not found`);
+    }
+    if (!paymentTokenMatches(token, order.paymentTokenHash)) {
+      throw codedError(
+        HttpStatus.FORBIDDEN,
+        'INVALID_PAYMENT_TOKEN',
+        'Invalid payment token for this transaction',
+      );
+    }
+    return order;
+  }
+
+  /** Rows changed by an UPDATE (TypeORM's postgres driver returns [rows, count]). */
+  private async update(sql: string, params: unknown[] = []): Promise<number> {
+    const [, count] = await this.dataSource.query<[unknown[], number]>(
+      sql,
+      params,
+    );
+    return count;
   }
 }

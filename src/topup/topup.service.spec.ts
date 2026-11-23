@@ -14,7 +14,10 @@ import { TransactionsService } from '../transactions/transactions.service';
 import { LinkQuService } from '../linkqu/linkqu.service';
 import { TopupService } from './topup.service';
 import { ProductStatus } from '../products/entities/product.entity';
-import { PaymentStatus } from '../transactions/entities/transaction.entity';
+import {
+  PaymentMethod,
+  PaymentStatus,
+} from '../transactions/entities/transaction.entity';
 
 describe('TopupService', () => {
   // Kept as separate jest.Mock handles (rather than reading them off
@@ -193,6 +196,10 @@ describe('TopupService', () => {
         createdAt,
         paidAt: null,
         completedAt: null,
+        paymentMethod: PaymentMethod.LINKQU,
+        uniqueCode: null,
+        customerConfirmedAt: null,
+        rejectReason: null,
       } as any);
 
       const result = await service.getTransactionStatus('TRX-20260805-0001');
@@ -210,7 +217,43 @@ describe('TopupService', () => {
         expired_at: new Date('2026-08-06T03:00:00Z'),
         paid_at: null,
         completed_at: null,
+        payment_method: 'linkqu',
+        customer_confirmed_at: null,
+        unique_code: null,
+        reject_reason: null,
       });
+    });
+
+    it('reports a manual order with its own 10-minute deadline, expired as soon as it passes', async () => {
+      const createdAt = new Date(Date.now() - 11 * 60_000);
+      transactionsService.findByExternalId.mockResolvedValue({
+        id: 'TRX-20261123-0123',
+        paymentStatus: PaymentStatus.PENDING,
+        providerStatus: 'pending',
+        grossAmount: '50137.00',
+        coinAmount: '50637.00',
+        targetUserId: '1000007',
+        product: null,
+        createdAt,
+        paidAt: null,
+        completedAt: null,
+        paymentMethod: PaymentMethod.MANUAL_QRIS,
+        uniqueCode: 137,
+        customerConfirmedAt: null,
+        rejectReason: null,
+      } as any);
+
+      const result = await service.getTransactionStatus('TRX-20261123-0123');
+
+      expect(result).toMatchObject({
+        payment_method: 'manual_qris',
+        payment_status: 'expired',
+        unique_code: 137,
+        customer_confirmed_at: null,
+        reject_reason: null,
+        expired_at: new Date(createdAt.getTime() + 10 * 60_000),
+      });
+      expect(Object.keys(result)).not.toContain('payment_token_hash');
     });
 
     it('reports a catalog product transaction as product coin + bonus coin', async () => {

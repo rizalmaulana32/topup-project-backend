@@ -29,7 +29,12 @@ import {
   MIN_CUSTOM_AMOUNT_RUPIAH,
 } from './custom-amount-pricing.util';
 import { PaymentStatus } from '../transactions/entities/transaction.entity';
-import { MANUAL_ORDER_EXPIRY_MINUTES } from '../transactions/manual-order.util';
+import {
+  effectivePaymentStatus,
+  isManualPaymentMethod,
+  MANUAL_ORDER_EXPIRY_MINUTES,
+  manualExpiresAt,
+} from '../transactions/manual-order.util';
 
 @Injectable()
 export class TopupService {
@@ -70,9 +75,11 @@ export class TopupService {
 
     // Public and polled every 5s: DB only (no LinkQu call), and nothing the
     // customer didn't already see at checkout (no referral, cost or fee).
+    const manual = isManualPaymentMethod(transaction.paymentMethod);
     return {
       transaction_id: transaction.id,
-      payment_status: transaction.paymentStatus,
+      // A manual order past its 10 minutes reads expired before the cron flips it.
+      payment_status: effectivePaymentStatus(transaction),
       provider_status: transaction.providerStatus,
       product_name: transaction.product?.name ?? null,
       // Total coin sent, bonus included - the same sum handleInvoicePaid sends.
@@ -85,10 +92,17 @@ export class TopupService {
       gross_amount: transaction.grossAmount,
       target_user_id: transaction.targetUserId,
       created_at: transaction.createdAt,
-      // Invoice deadline; payment_status flips to expired within ~1 min after (reconciliation cron).
-      expired_at: invoiceExpiresAt(transaction.createdAt),
+      // LinkQu: invoice deadline, pending flips to expired within ~1 min after
+      // (reconciliation cron). Manual: the 10 minutes to press "Saya sudah bayar".
+      expired_at: manual
+        ? manualExpiresAt(transaction.createdAt)
+        : invoiceExpiresAt(transaction.createdAt),
       paid_at: transaction.paidAt,
       completed_at: transaction.completedAt,
+      payment_method: transaction.paymentMethod,
+      customer_confirmed_at: transaction.customerConfirmedAt,
+      unique_code: transaction.uniqueCode,
+      reject_reason: transaction.rejectReason,
     };
   }
 

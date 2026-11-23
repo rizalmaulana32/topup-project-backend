@@ -12,6 +12,7 @@ import { App } from 'supertest/types';
 import { DataSource, Repository } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { AdminProfile } from '../src/manual-topup/entities/admin-profile.entity';
+import { ManualCheckoutService } from '../src/manual-orders/manual-checkout.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import {
   InjectCoinParams,
@@ -451,6 +452,192 @@ describe('Manual orders (e2e)', () => {
         statuses.push(res.status);
       }
       expect(statuses).toEqual([201, 201, 201, 201, 201, 429]);
+    });
+  });
+
+  /** A fresh manual order; returns its id and payment token. */
+  const newOrder = async (targetUserId: string, amount = 50000) => {
+    const res = await checkout({ amount, target_user_id: targetUserId }).expect(
+      201,
+    );
+    const data = (res.body as Body).data;
+    return {
+      id: data.transaction_id as string,
+      token: data.payment_token as string,
+      grossAmount: data.gross_amount as string,
+    };
+  };
+  const confirm = (id: string, token: string, fromIp = ip()) =>
+    http()
+      .post(`/api/v1/topup/transactions/${id}/confirm-payment`)
+      .set('CF-Connecting-IP', fromIp)
+      .send({ payment_token: token });
+  const cancel = (id: string, token: string) =>
+    http()
+      .post(`/api/v1/topup/transactions/${id}/cancel`)
+      .set('CF-Connecting-IP', ip())
+      .send({ payment_token: token });
+  const statusOf = async (id: string) =>
+    (
+      (
+        await http()
+          .get(`/api/v1/topup/transactions/${id}`)
+          .set('CF-Connecting-IP', ip())
+          .expect(200)
+      ).body as Body
+    ).data;
+  const dbStatus = async (id: string) =>
+    (
+      await dataSource.query<{ payment_status: string }[]>(
+        `SELECT payment_status FROM transactions WHERE id = $1`,
+        [id],
+      )
+    )[0].payment_status;
+
+  describe('confirm / cancel', () => {
+    it('confirms once and notifies admins', async () => {
+      const order = await newOrder('3000001');
+      const res = await confirm(order.id, order.token).expect(200);
+      const data = (res.body as Body).data;
+      expect(data).toMatchObject({
+        transaction_id: order.id,
+        payment_method: 'manual_qris',
+        payment_status: 'pending',
+        customer_confirmed_at: expect.any(String) as string,
+      });
+      expect(notifier.notifyManualOrderConfirmed).toHaveBeenCalledTimes(1);
+      expect(notifier.notifyManualOrderConfirmed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: order.id,
+          grossAmount: order.grossAmount,
+          targetUserId: '3000001',
+          paymentMethod: 'manual_qris',
+        }),
+      );
+
+      // A confirmed order keeps running however old it gets.
+      await ageOrder(order.id, '2 hours');
+      const again = await checkout({
+        amount: 60000,
+        target_user_id: '3000001',
+      }).expect(409);
+      expect((again.body as ErrorBody).data).toMatchObject({
+        transaction_id: order.id,
+        customer_confirmed: true,
+      });
+    });
+
+    it('rejects a wrong token with 403 INVALID_PAYMENT_TOKEN', async () => {
+      const order = await newOrder('3000002');
+      const res = await confirm(order.id, `${order.token}x`).expect(403);
+      expect((res.body as ErrorBody).code).toBe('INVALID_PAYMENT_TOKEN');
+      expect(notifier.notifyManualOrderConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('rejects a second confirmation with 409 ORDER_NOT_CONFIRMABLE', async () => {
+      const order = await newOrder('3000003');
+      await confirm(order.id, order.token).expect(200);
+      const res = await confirm(order.id, order.token).expect(409);
+      const body = res.body as ErrorBody;
+      expect(body.code).toBe('ORDER_NOT_CONFIRMABLE');
+      expect(body.data).toEqual({
+        payment_status: 'pending',
+        customer_confirmed_at: expect.any(String) as string,
+      });
+      expect(notifier.notifyManualOrderConfirmed).toHaveBeenCalledTimes(1);
+    });
+
+    it('expires an unconfirmed order after 10 minutes', async () => {
+      const order = await newOrder('3000004');
+      await ageOrder(order.id, '11 minutes');
+      // Before the cron runs, the public status already says expired.
+      expect((await statusOf(order.id)).payment_status).toBe('expired');
+      expect(await dbStatus(order.id)).toBe('pending');
+
+      await expect(
+        app.get(ManualCheckoutService).expireStaleOrders(),
+      ).resolves.toBeGreaterThanOrEqual(1);
+      expect(await dbStatus(order.id)).toBe('expired');
+
+      const res = await cancel(order.id, order.token).expect(409);
+      expect((res.body as ErrorBody).code).toBe('ORDER_NOT_CANCELLABLE');
+    });
+
+    it('never expires a confirmed order', async () => {
+      const order = await newOrder('3000005');
+      await confirm(order.id, order.token).expect(200);
+      await ageOrder(order.id, '3 hours');
+      await app.get(ManualCheckoutService).expireStaleOrders();
+      expect(await dbStatus(order.id)).toBe('pending');
+    });
+
+    it('accepts a late confirmation within 24 hours', async () => {
+      const order = await newOrder('3000006');
+      await ageOrder(order.id, '3 hours');
+      await app.get(ManualCheckoutService).expireStaleOrders();
+      expect(await dbStatus(order.id)).toBe('expired');
+
+      const res = await confirm(order.id, order.token).expect(200);
+      expect((res.body as Body).data).toMatchObject({
+        payment_status: 'pending',
+        customer_confirmed_at: expect.any(String) as string,
+      });
+      expect(notifier.notifyManualOrderConfirmed).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses confirmation after 24 hours', async () => {
+      const order = await newOrder('3000007');
+      await ageOrder(order.id, '25 hours');
+      const res = await confirm(order.id, order.token).expect(409);
+      expect((res.body as ErrorBody).data).toEqual({
+        payment_status: 'expired',
+        customer_confirmed_at: null,
+      });
+      expect(notifier.notifyManualOrderConfirmed).not.toHaveBeenCalled();
+    });
+
+    it('cancels an unconfirmed order, which then cannot be confirmed', async () => {
+      const order = await newOrder('3000008');
+      await cancel(order.id, `${order.token}x`).expect(403);
+      const res = await cancel(order.id, order.token).expect(200);
+      expect((res.body as Body).data.payment_status).toBe('cancelled');
+      await confirm(order.id, order.token).expect(409);
+      // And the Momo ID is free for a new order.
+      await newOrder('3000008');
+    });
+
+    it('cannot cancel a confirmed order', async () => {
+      const order = await newOrder('3000009');
+      await confirm(order.id, order.token).expect(200);
+      const res = await cancel(order.id, order.token).expect(409);
+      expect((res.body as ErrorBody).code).toBe('ORDER_NOT_CANCELLABLE');
+    });
+
+    it('answers 403 INVALID_PAYMENT_TOKEN for a LinkQu transaction and leaves it alone', async () => {
+      await dataSource.query(
+        `INSERT INTO transactions (id, target_user_id, gross_amount, payment_status, provider_status) VALUES ('TRX-LINKQU-E2E', '3000010', 10000, 'pending', 'pending')`,
+      );
+      const res = await confirm('TRX-LINKQU-E2E', 'anything').expect(403);
+      expect((res.body as ErrorBody).code).toBe('INVALID_PAYMENT_TOKEN');
+      await cancel('TRX-LINKQU-E2E', 'anything').expect(403);
+      expect(await dbStatus('TRX-LINKQU-E2E')).toBe('pending');
+      const status = await statusOf('TRX-LINKQU-E2E');
+      expect(status.payment_method).toBe('linkqu');
+      expect(Object.keys(status)).not.toContain('payment_token_hash');
+    });
+
+    it('answers 404 for an unknown transaction', async () => {
+      await confirm('TRX-20990101-0000', 'anything').expect(404);
+    });
+
+    it('throttles confirm at 10 per minute per IP', async () => {
+      const order = await newOrder('3000011');
+      const sameIp = '203.0.113.88';
+      const statuses: number[] = [];
+      for (let i = 0; i < 11; i += 1) {
+        statuses.push((await confirm(order.id, 'wrong', sameIp)).status);
+      }
+      expect(statuses).toEqual([...Array<number>(10).fill(403), 429]);
     });
   });
 
