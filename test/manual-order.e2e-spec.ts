@@ -96,7 +96,9 @@ describe('Manual orders (e2e)', () => {
         transform: true,
       }),
     );
-    await app.init();
+    // Listen once: on a non-listening server supertest listens and closes per
+    // request, so a parallel request (Promise.all below) loses its socket.
+    await app.listen(0, '127.0.0.1');
 
     dataSource = moduleFixture.get(DataSource);
     const users: Repository<User> = moduleFixture.get(getRepositoryToken(User));
