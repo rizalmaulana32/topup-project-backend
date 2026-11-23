@@ -303,15 +303,17 @@ describe('Manual orders (e2e)', () => {
         expires_at: expect.any(String) as string,
       });
 
-      const [row] = (await dataSource.query(
+      const [row] = await dataSource.query<
+        {
+          created_at: Date;
+          payment_token_hash: string;
+          payment_method: string;
+          payment_status: string;
+        }[]
+      >(
         `SELECT created_at, payment_token_hash, payment_method, payment_status FROM transactions WHERE id = $1`,
         [data.transaction_id],
-      )) as {
-        created_at: Date;
-        payment_token_hash: string;
-        payment_method: string;
-        payment_status: string;
-      }[];
+      );
       expect(row.payment_method).toBe('manual_qris');
       expect(row.payment_status).toBe('pending');
       expect(row.payment_token_hash).toBe(
