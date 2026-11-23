@@ -10,6 +10,7 @@ import {
   Matches,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -86,7 +87,10 @@ export class UpdateSettingsDto {
   manual_qris_enabled?: boolean;
 
   /** Bank accounts for manual transfer orders (max 5). Replaces the whole list; [] turns Transfer Bank off. */
-  @IsOptional()
+  // Not @IsOptional: that would let null through to the service.
+  @ValidateIf(
+    (dto: UpdateSettingsDto) => dto.manual_bank_accounts !== undefined,
+  )
   @IsArray()
   @ArrayMaxSize(5)
   @ValidateNested({ each: true })

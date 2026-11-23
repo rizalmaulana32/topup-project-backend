@@ -164,8 +164,12 @@ export const MANUAL_SQL = `t.payment_method <> 'linkqu'`;
 /** §5.3: an order still running for its Momo ID. */
 export const RUNNING_SQL = `t.payment_status = 'pending' AND (t.customer_confirmed_at IS NOT NULL OR t.created_at > now() - ${EXPIRY})`;
 
-/** §5.2: orders whose total another checkout may not reuse. */
-export const LIVE_FOR_CODE_SQL = `(t.payment_status = 'pending' OR (t.payment_status = 'expired' AND t.created_at > now() - ${HANDLING}))`;
+/**
+ * §5.2: orders whose total another checkout may not reuse. Includes an
+ * approve whose coin send is in flight (paid, provider pending): a refused
+ * send restores it to pending/expired, and its total must still be its own.
+ */
+export const LIVE_FOR_CODE_SQL = `(t.payment_status = 'pending' OR (t.payment_status = 'expired' AND t.created_at > now() - ${HANDLING}) OR (t.payment_status = 'paid' AND t.provider_status = 'pending'))`;
 
 /** Same rule as isHandleable. */
 export const HANDLEABLE_SQL = `((t.payment_status = 'pending' AND t.customer_confirmed_at IS NOT NULL) OR (t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}))`;

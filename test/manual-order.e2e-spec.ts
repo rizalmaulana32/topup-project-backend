@@ -16,6 +16,7 @@ import { AdminProfile } from '../src/manual-topup/entities/admin-profile.entity'
 import { ManualCheckoutService } from '../src/manual-orders/manual-checkout.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { TopupService } from '../src/topup/topup.service';
+import { TransactionsService } from '../src/transactions/transactions.service';
 import {
   InjectCoinParams,
   InjectCoinResult,
@@ -209,6 +210,15 @@ describe('Manual orders (e2e)', () => {
         .then((res) => expectFieldError(res.body, 'account_holder'));
     });
 
+    it('rejects null instead of a list with 400', async () => {
+      await http()
+        .patch('/api/v1/admin/settings')
+        .set(asSuperadmin)
+        .send({ manual_bank_accounts: null })
+        .expect(400)
+        .then((res) => expectFieldError(res.body, 'manual_bank_accounts'));
+    });
+
     it('stores the list as given and offers manual transfer', async () => {
       const accounts = [account(1), account(2)];
       const patched = await http()
@@ -361,10 +371,25 @@ describe('Manual orders (e2e)', () => {
 
     it('lets only one of two concurrent checkouts take the last free total', async () => {
       await fillCodes(70000, [500]);
+      // Hold the winning INSERT open for 0.5 s: without the checkout lock the
+      // other request reads the same free code meanwhile and takes it too.
+      await dataSource.query(`
+        CREATE OR REPLACE FUNCTION e2e_slow_insert() RETURNS trigger AS $$
+        BEGIN
+          IF NEW.gross_amount = 70500 THEN PERFORM pg_sleep(0.5); END IF;
+          RETURN NEW;
+        END $$ LANGUAGE plpgsql`);
+      await dataSource.query(
+        `CREATE TRIGGER e2e_slow_insert BEFORE INSERT ON transactions FOR EACH ROW EXECUTE FUNCTION e2e_slow_insert()`,
+      );
       const [a, b] = await Promise.all([
         checkout({ amount: 70000, target_user_id: '2000003' }),
         checkout({ amount: 70000, target_user_id: '2000004' }),
-      ]);
+      ]).finally(() =>
+        dataSource.query(
+          `DROP TRIGGER e2e_slow_insert ON transactions; DROP FUNCTION e2e_slow_insert()`,
+        ),
+      );
       const statuses = [a.status, b.status].sort();
       expect(statuses).toEqual([201, 503]);
       const ok = a.status === 201 ? a : b;
@@ -398,6 +423,27 @@ describe('Manual orders (e2e)', () => {
         target_user_id: '2000007',
       }).expect(503);
       expect((third.body as ErrorBody).code).toBe('UNIQUE_CODE_EXHAUSTED');
+    });
+
+    it('keeps the total of an order whose coin send is in flight, frees it once sent', async () => {
+      await fillCodes(85000, []);
+      await dataSource.query(
+        `UPDATE transactions SET payment_status = 'paid', provider_status = 'pending' WHERE id = 'TRX-FILL-85000-7'`,
+      );
+      const inFlight = await checkout({
+        amount: 85000,
+        target_user_id: '2000020',
+      }).expect(503);
+      expect((inFlight.body as ErrorBody).code).toBe('UNIQUE_CODE_EXHAUSTED');
+
+      await dataSource.query(
+        `UPDATE transactions SET provider_status = 'success' WHERE id = 'TRX-FILL-85000-7'`,
+      );
+      const res = await checkout({
+        amount: 85000,
+        target_user_id: '2000020',
+      }).expect(201);
+      expect((res.body as Body).data.unique_code).toBe(7);
     });
 
     it('rejects a second running order for the same Momo ID with 409 ACTIVE_MANUAL_ORDER', async () => {
@@ -1152,6 +1198,33 @@ describe('Manual orders (e2e)', () => {
           provider_status: 'success',
         });
       } finally {
+        credit.mockRestore();
+      }
+    });
+
+    it('a failure to record a successful send still answers paid and credits commission', async () => {
+      const transactions = app.get(TransactionsService);
+      const record = jest
+        .spyOn(transactions, 'markProviderResult')
+        .mockRejectedValueOnce(new Error('connection reset'));
+      const credit = jest.spyOn(
+        app.get(TopupService),
+        'creditReferralCommission',
+      );
+      try {
+        const o = await order();
+        const res = await approve(o.id).expect(201);
+        expect((res.body as Body).data).toMatchObject({
+          id: o.id,
+          payment_status: 'paid',
+        });
+        expect(credit).toHaveBeenCalledWith(
+          expect.objectContaining({ id: o.id }),
+          0,
+        );
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+      } finally {
+        record.mockRestore();
         credit.mockRestore();
       }
     });

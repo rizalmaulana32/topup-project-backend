@@ -229,26 +229,28 @@ export class ManualOrdersService {
     }
 
     if (result.success) {
-      await this.transactionsService.markProviderResult(id, result);
+      await this.afterSend(id, 'recording the send', () =>
+        this.transactionsService.markProviderResult(id, result),
+      );
       if (chargesBudget) {
-        await this.dataSource.manager.increment(
-          AdminProfile,
-          { userId: caller.id },
-          'totalCoinSent',
-          coin,
+        await this.afterSend(id, 'adding total_coin_sent', () =>
+          this.dataSource.manager.increment(
+            AdminProfile,
+            { userId: caller.id },
+            'totalCoinSent',
+            coin,
+          ),
         );
       }
-      try {
-        await this.topupService.creditReferralCommission(
-          order,
-          Number(order.bonusCoin ?? 0),
-        );
-      } catch (error) {
-        // The coin already went out; failing the approve now would invite a resend.
-        this.logger.error(
-          `Commission credit failed for manual order ${id} (code ${order.referralCode}) - credit it manually: ${error instanceof Error ? error.message : 'unknown error'}`,
-        );
-      }
+      await this.afterSend(
+        id,
+        `crediting commission (code ${order.referralCode})`,
+        () =>
+          this.topupService.creditReferralCommission(
+            order,
+            Number(order.bonusCoin ?? 0),
+          ),
+      );
       return this.findOne(id);
     }
 
@@ -319,6 +321,24 @@ export class ManualOrdersService {
       );
     }
     return this.findOne(id);
+  }
+
+  /**
+   * After coins went out nothing may fail the approve: the admin would see an
+   * error for a send that happened. Logged for a manual fix instead.
+   */
+  private async afterSend(
+    id: string,
+    step: string,
+    fn: () => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      await fn();
+    } catch (error) {
+      this.logger.error(
+        `Manual order ${id}: coins were sent but ${step} failed - fix it manually: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
   }
 
   /** Paid/rejected: someone handled it first. Otherwise too old (or it changed mid-request). */
