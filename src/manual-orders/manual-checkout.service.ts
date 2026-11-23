@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { BonusTiersService } from '../bonus-tiers/bonus-tiers.service';
 import { codedError } from '../common/coded-error.util';
 import { insertWithOrderId } from '../common/utils/id-generator.util';
@@ -250,12 +250,17 @@ export class ManualCheckoutService {
     return order;
   }
 
-  /** Rows changed by an UPDATE (TypeORM's postgres driver returns [rows, count]). */
-  private async update(sql: string, params: unknown[] = []): Promise<number> {
-    const [, count] = await this.dataSource.query<[unknown[], number]>(
-      sql,
-      params,
-    );
-    return count;
+  private update(sql: string, params: unknown[] = []): Promise<number> {
+    return affectedRows(this.dataSource.manager, sql, params);
   }
+}
+
+/** Rows changed by a raw UPDATE (TypeORM's postgres driver returns [rows, count]). */
+export async function affectedRows(
+  manager: EntityManager,
+  sql: string,
+  params: unknown[] = [],
+): Promise<number> {
+  const [, count] = await manager.query<[unknown[], number]>(sql, params);
+  return count;
 }

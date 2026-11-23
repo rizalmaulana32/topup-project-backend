@@ -14,6 +14,7 @@ import { AppModule } from '../src/app.module';
 import { AdminProfile } from '../src/manual-topup/entities/admin-profile.entity';
 import { ManualCheckoutService } from '../src/manual-orders/manual-checkout.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
+import { TopupService } from '../src/topup/topup.service';
 import {
   InjectCoinParams,
   InjectCoinResult,
@@ -890,6 +891,341 @@ describe('Manual orders (e2e)', () => {
         .get('/api/v1/admin/manual-orders')
         .set('Authorization', `Bearer ${affToken}`)
         .expect(403);
+    });
+  });
+
+  describe('approve / reject', () => {
+    let superadminId: string;
+    let seq = 0;
+    /** A fresh confirmed order (unless confirmed: false). */
+    const order = async (opts: { confirmed?: boolean } = {}) => {
+      seq += 1;
+      const created = await newOrder(`5000${String(seq).padStart(3, '0')}`);
+      if (opts.confirmed !== false) {
+        await confirm(created.id, created.token).expect(200);
+      }
+      const [row] = await dataSource.query<{ coin_amount: string }[]>(
+        `SELECT coin_amount FROM transactions WHERE id = $1`,
+        [created.id],
+      );
+      return { ...created, coin: Number(row.coin_amount) };
+    };
+    const approve = (id: string, auth = asSuperadmin) =>
+      http().post(`/api/v1/admin/manual-orders/${id}/approve`).set(auth);
+    const reject = (id: string, auth = asSuperadmin, reason?: string) =>
+      http()
+        .post(`/api/v1/admin/manual-orders/${id}/reject`)
+        .set(auth)
+        .send(reason === undefined ? {} : { reason });
+    const row = async (id: string) =>
+      (
+        await dataSource.query<
+          {
+            payment_status: string;
+            provider_status: string;
+            handled_by: string | null;
+            paid_at: Date | null;
+            handled_at: Date | null;
+            customer_confirmed_at: Date | null;
+            reject_reason: string | null;
+          }[]
+        >(`SELECT * FROM transactions WHERE id = $1`, [id])
+      )[0];
+    const budget = async () =>
+      (
+        await dataSource.query<
+          { coin_limit: string; total_coin_sent: string }[]
+        >(
+          `SELECT coin_limit, total_coin_sent FROM admin_profiles WHERE user_id = $1`,
+          [adminUserId],
+        )
+      )[0];
+    const setBudget = (limit: number) =>
+      dataSource.query(
+        `UPDATE admin_profiles SET coin_limit = $2, total_coin_sent = 0 WHERE user_id = $1`,
+        [adminUserId, limit],
+      );
+
+    beforeAll(async () => {
+      superadminId = await userIdOf('root.manual-order.e2e@example.com');
+    });
+
+    it('two concurrent approves send coin exactly once', async () => {
+      const o = await order();
+      const [a, b] = await Promise.all([approve(o.id), approve(o.id)]);
+      expect([a.status, b.status].sort()).toEqual([201, 409]);
+      const loser = (a.status === 409 ? a : b).body as ErrorBody;
+      expect(loser.code).toBe('ORDER_ALREADY_HANDLED');
+      expect(loser.data).toEqual({
+        handled_by: { id: superadminId, name: 'Root' },
+        manual_status: 'paid',
+      });
+      expect(injectCoin).toHaveBeenCalledTimes(1);
+      expect(injectCoin).toHaveBeenCalledWith(
+        expect.objectContaining({
+          productProviderCode: 'MANUAL_ORDER',
+          targetUserId: expect.any(String) as string,
+          coin: o.coin,
+          refId: o.id,
+          adminId: superadminId,
+        }),
+      );
+      const winner = (a.status === 201 ? a : b).body as Body;
+      expect(winner.data).toMatchObject({
+        id: o.id,
+        payment_status: 'paid',
+        provider_status: 'success',
+        manual_status: 'paid',
+        handled_by: { id: superadminId, name: 'Root' },
+        can_approve: false,
+      });
+    });
+
+    it('approve and reject at the same time: one wins', async () => {
+      const o = await order();
+      const [a, r] = await Promise.all([approve(o.id), reject(o.id, asAdmin)]);
+      expect([a.status, r.status].sort()).toEqual([201, 409]);
+      const approveWon = a.status === 201;
+      expect(injectCoin).toHaveBeenCalledTimes(approveWon ? 1 : 0);
+      expect((await row(o.id)).payment_status).toBe(
+        approveWon ? 'paid' : 'rejected',
+      );
+      expect(((approveWon ? r : a).body as ErrorBody).code).toBe(
+        'ORDER_ALREADY_HANDLED',
+      );
+    });
+
+    it('admin with too little coin_limit gets 400 INSUFFICIENT_COIN_LIMIT and nothing changes', async () => {
+      await setBudget(1000);
+      const o = await order();
+      const res = await approve(o.id, asAdmin).expect(400);
+      const body = res.body as ErrorBody;
+      expect(body.code).toBe('INSUFFICIENT_COIN_LIMIT');
+      expect(body.data).toEqual({
+        coin_limit: '1000.00',
+        needed: o.coin.toFixed(2),
+      });
+      expect(await row(o.id)).toMatchObject({
+        payment_status: 'pending',
+        handled_by: null,
+        paid_at: null,
+      });
+      expect(await budget()).toEqual({
+        coin_limit: '1000.00',
+        total_coin_sent: '0.00',
+      });
+      expect(injectCoin).not.toHaveBeenCalled();
+    });
+
+    it('admin approve deducts coin_limit and adds total_coin_sent', async () => {
+      await setBudget(100000);
+      const o = await order();
+      const res = await approve(o.id, asAdmin).expect(201);
+      expect((res.body as Body).data).toMatchObject({
+        payment_status: 'paid',
+        provider_status: 'success',
+        handled_by: { id: adminUserId, name: 'Admin Budi' },
+      });
+      expect(await budget()).toEqual({
+        coin_limit: (100000 - o.coin).toFixed(2),
+        total_coin_sent: o.coin.toFixed(2),
+      });
+    });
+
+    it('superadmin approves an unconfirmed order without touching any coin_limit', async () => {
+      await setBudget(100000);
+      const o = await order({ confirmed: false });
+      await approve(o.id).expect(201);
+      expect(await budget()).toEqual({
+        coin_limit: '100000.00',
+        total_coin_sent: '0.00',
+      });
+    });
+
+    it('a definite rejection restores status, handler and coin_limit', async () => {
+      await setBudget(100000);
+      const o = await order();
+      const before = await row(o.id);
+      injectCoin.mockResolvedValueOnce({
+        success: false,
+        rejected: true,
+        response: 'user banned',
+      });
+      const res = await approve(o.id, asAdmin).expect(502);
+      expect((res.body as ErrorBody).code).toBe('COIN_SEND_REJECTED');
+      expect(await row(o.id)).toMatchObject({
+        payment_status: 'pending',
+        provider_status: 'pending',
+        handled_by: null,
+        handled_at: null,
+        paid_at: null,
+        customer_confirmed_at: before.customer_confirmed_at,
+      });
+      expect(await budget()).toEqual({
+        coin_limit: '100000.00',
+        total_coin_sent: '0.00',
+      });
+      // And it can be tried again.
+      await approve(o.id, asAdmin).expect(201);
+    });
+
+    it('a definite rejection puts an expired order back to expired, not pending', async () => {
+      const o = await order({ confirmed: false });
+      await ageOrder(o.id, '3 hours');
+      await app.get(ManualCheckoutService).expireStaleOrders();
+      injectCoin.mockResolvedValueOnce({
+        success: false,
+        rejected: true,
+        response: 'user banned',
+      });
+      await approve(o.id).expect(502);
+      expect((await row(o.id)).payment_status).toBe('expired');
+    });
+
+    it('a duplicate block answers 409 DUPLICATE_COIN_SEND and restores', async () => {
+      const o = await order();
+      injectCoin.mockResolvedValueOnce({
+        success: false,
+        rejected: true,
+        duplicate: true,
+        response: 'Blocked duplicate send',
+      });
+      const res = await approve(o.id).expect(409);
+      expect((res.body as ErrorBody).code).toBe('DUPLICATE_COIN_SEND');
+      expect(await row(o.id)).toMatchObject({
+        payment_status: 'pending',
+        handled_by: null,
+      });
+    });
+
+    it('an unknown outcome stays paid/failed and keeps the limit spent', async () => {
+      await setBudget(100000);
+      const o = await order();
+      injectCoin.mockResolvedValueOnce({ success: false, response: 'timeout' });
+      const res = await approve(o.id, asAdmin).expect(502);
+      const body = res.body as ErrorBody;
+      expect(body.code).toBe('COIN_SEND_UNKNOWN');
+      expect(body.message).toBe(
+        'Cek Riwayat Kirim Koin sebelum mengirim ulang.',
+      );
+      expect(await row(o.id)).toMatchObject({
+        payment_status: 'paid',
+        provider_status: 'failed',
+        handled_by: adminUserId,
+      });
+      expect(await budget()).toEqual({
+        coin_limit: (100000 - o.coin).toFixed(2),
+        total_coin_sent: '0.00',
+      });
+    });
+
+    it('injectCoin throwing counts as an unknown outcome', async () => {
+      const o = await order();
+      injectCoin.mockRejectedValueOnce(new Error('socket hang up'));
+      const res = await approve(o.id).expect(502);
+      expect((res.body as ErrorBody).code).toBe('COIN_SEND_UNKNOWN');
+      expect(await row(o.id)).toMatchObject({
+        payment_status: 'paid',
+        provider_status: 'failed',
+      });
+    });
+
+    it('credits commission on success, and a failing credit does not fail the approve', async () => {
+      const topup = app.get(TopupService);
+      const credit = jest.spyOn(topup, 'creditReferralCommission');
+      try {
+        const o = await order();
+        await approve(o.id).expect(201);
+        expect(credit).toHaveBeenCalledWith(
+          expect.objectContaining({ id: o.id }),
+          0,
+        );
+
+        credit.mockRejectedValueOnce(new Error('db down'));
+        const o2 = await order();
+        const res = await approve(o2.id).expect(201);
+        expect((res.body as Body).data).toMatchObject({
+          payment_status: 'paid',
+          provider_status: 'success',
+        });
+      } finally {
+        credit.mockRestore();
+      }
+    });
+
+    it('credits no platform revenue', async () => {
+      const balance = async () =>
+        (
+          await dataSource.query<{ platform_balance: string }[]>(
+            `SELECT platform_balance FROM platform_settings`,
+          )
+        )[0].platform_balance;
+      const before = await balance();
+      const o = await order();
+      await approve(o.id).expect(201);
+      expect(await balance()).toBe(before);
+      const [{ n }] = await dataSource.query<{ n: number }[]>(
+        `SELECT count(*)::int AS n FROM platform_revenue_logs WHERE transaction_id = $1`,
+        [o.id],
+      );
+      expect(n).toBe(0);
+    });
+
+    it('reject stores the reason, shows it publicly, and blocks a later confirm', async () => {
+      const o = await order({ confirmed: false });
+      const res = await reject(
+        o.id,
+        asAdmin,
+        'Transfer tidak ditemukan',
+      ).expect(201);
+      expect((res.body as Body).data).toMatchObject({
+        payment_status: 'rejected',
+        manual_status: 'rejected',
+        reject_reason: 'Transfer tidak ditemukan',
+        handled_by: { id: adminUserId, name: 'Admin Budi' },
+        can_approve: false,
+      });
+      expect(await statusOf(o.id)).toMatchObject({
+        payment_status: 'rejected',
+        reject_reason: 'Transfer tidak ditemukan',
+      });
+      const confirmRes = await confirm(o.id, o.token).expect(409);
+      expect((confirmRes.body as ErrorBody).code).toBe('ORDER_NOT_CONFIRMABLE');
+      expect(injectCoin).not.toHaveBeenCalled();
+    });
+
+    it('rejects without a reason, and refuses a reason over 200 characters', async () => {
+      const o = await order();
+      await reject(o.id, asSuperadmin, 'x'.repeat(201)).expect(400);
+      await reject(o.id).expect(201);
+      expect((await row(o.id)).reject_reason).toBeNull();
+    });
+
+    it('refuses an expired order older than 24 hours', async () => {
+      const o = await order({ confirmed: false });
+      await ageOrder(o.id, '25 hours');
+      const a = await approve(o.id).expect(409);
+      expect((a.body as ErrorBody).code).toBe('ORDER_NOT_APPROVABLE');
+      const r = await reject(o.id).expect(409);
+      expect((r.body as ErrorBody).code).toBe('ORDER_NOT_REJECTABLE');
+    });
+
+    it('answers ORDER_ALREADY_HANDLED for an order already paid or rejected', async () => {
+      const paid = await order();
+      await approve(paid.id).expect(201);
+      const r = await reject(paid.id, asAdmin).expect(409);
+      expect((r.body as ErrorBody).code).toBe('ORDER_ALREADY_HANDLED');
+
+      const rejected = await order();
+      await reject(rejected.id).expect(201);
+      const a = await approve(rejected.id, asAdmin).expect(409);
+      expect(a.body as ErrorBody).toMatchObject({
+        code: 'ORDER_ALREADY_HANDLED',
+        data: {
+          handled_by: { id: superadminId, name: 'Root' },
+          manual_status: 'rejected',
+        },
+      });
     });
   });
 

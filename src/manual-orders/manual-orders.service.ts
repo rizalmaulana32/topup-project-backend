@@ -1,10 +1,34 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { AffiliatesService } from '../affiliates/affiliates.service';
-import { Transaction } from '../transactions/entities/transaction.entity';
+import { AuthenticatedUser } from '../auth/types/jwt-payload';
+import { codedError } from '../common/coded-error.util';
+import { AdminProfile } from '../manual-topup/entities/admin-profile.entity';
+import {
+  InsufficientCoinLimitError,
+  ManualTopupService,
+} from '../manual-topup/manual-topup.service';
+import { PROVIDER_TOP_UP_PORT } from '../provider/provider-top-up.port';
+import type {
+  InjectCoinResult,
+  ProviderTopUpPort,
+} from '../provider/provider-top-up.port';
+import { TopupService } from '../topup/topup.service';
+import {
+  PaymentStatus,
+  Transaction,
+} from '../transactions/entities/transaction.entity';
 import {
   effectivePaymentStatus,
+  HANDLEABLE_SQL,
   isHandleable,
   MANUAL_SQL,
   MANUAL_STATUSES,
@@ -13,6 +37,15 @@ import {
   manualStatusOf,
   TAB_SQL,
 } from '../transactions/manual-order.util';
+import { TransactionsService } from '../transactions/transactions.service';
+import { UserRole } from '../users/entities/user.entity';
+import { affectedRows } from './manual-checkout.service';
+
+/** coin_sends.source of an Approve; listed in MANUAL_COIN_SEND_SOURCES. */
+const MANUAL_ORDER_PROVIDER_CODE = 'MANUAL_ORDER';
+
+/** The conditional UPDATE found the order changed under us (another admin, or the customer). */
+class ClaimLost extends Error {}
 
 /** PRD §7.2 ManualOrder. */
 export function toManualOrder(
@@ -50,13 +83,21 @@ export function toManualOrder(
 
 export type ManualOrder = ReturnType<typeof toManualOrder>;
 
-/** Admin/superadmin side of manual orders: the Order Manual list and detail. */
+/** Admin/superadmin side of manual orders: Order Manual list, detail, Approve, Reject. */
 @Injectable()
 export class ManualOrdersService {
+  private readonly logger = new Logger(ManualOrdersService.name);
+
   constructor(
     @InjectRepository(Transaction)
     private readonly transactionRepository: Repository<Transaction>,
     private readonly affiliatesService: AffiliatesService,
+    private readonly dataSource: DataSource,
+    @Inject(PROVIDER_TOP_UP_PORT)
+    private readonly provider: ProviderTopUpPort,
+    private readonly manualTopupService: ManualTopupService,
+    private readonly topupService: TopupService,
+    private readonly transactionsService: TransactionsService,
   ) {}
 
   async list(params: {
@@ -119,6 +160,192 @@ export class ManualOrdersService {
     return toManualOrder(
       order,
       momoUsers.get(order.targetUserId)?.username ?? null,
+    );
+  }
+
+  /**
+   * PRD §5.5. One atomic claim (UPDATE ... WHERE still unhandled) decides
+   * which of two concurrent Approve/Reject wins; an admin's coin_limit is
+   * taken in the same transaction, so a lost claim gives it back. The coin
+   * send runs after the commit - never inside a DB transaction.
+   */
+  async approve(id: string, caller: AuthenticatedUser): Promise<ManualOrder> {
+    const order = await this.findManualOrFail(id);
+    if (!isHandleable(order)) {
+      throw this.notHandleable(order, 'ORDER_NOT_APPROVABLE');
+    }
+    const coin = Number(order.coinAmount);
+    const previous = order.paymentStatus;
+    const chargesBudget = caller.role === UserRole.ADMIN;
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        if (chargesBudget) {
+          await this.manualTopupService.reserveBudget(caller.id, coin, manager);
+        }
+        const claimed = await affectedRows(
+          manager,
+          `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()
+           WHERE t.id = $1 AND t.payment_status = $3 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
+          [id, caller.id, previous],
+        );
+        if (!claimed) throw new ClaimLost();
+      });
+    } catch (error) {
+      if (error instanceof InsufficientCoinLimitError) {
+        throw codedError(
+          HttpStatus.BAD_REQUEST,
+          'INSUFFICIENT_COIN_LIMIT',
+          error.message,
+          { coin_limit: error.coinLimit, needed: order.coinAmount },
+        );
+      }
+      if (error instanceof ClaimLost) {
+        throw this.notHandleable(
+          await this.findManualOrFail(id),
+          'ORDER_NOT_APPROVABLE',
+        );
+      }
+      throw error;
+    }
+
+    let result: InjectCoinResult;
+    try {
+      result = await this.provider.injectCoin({
+        productProviderCode: MANUAL_ORDER_PROVIDER_CODE,
+        targetUserId: order.targetUserId,
+        targetZoneId: order.targetZoneId,
+        coin,
+        refId: order.id,
+        adminId: caller.id,
+        reason: 'manual_order',
+      });
+    } catch (error) {
+      // A throw is a network/unknown failure: the coin may have arrived.
+      result = {
+        success: false,
+        response: error instanceof Error ? error.message : 'unknown error',
+      };
+    }
+
+    if (result.success) {
+      await this.transactionsService.markProviderResult(id, result);
+      if (chargesBudget) {
+        await this.dataSource.manager.increment(
+          AdminProfile,
+          { userId: caller.id },
+          'totalCoinSent',
+          coin,
+        );
+      }
+      try {
+        await this.topupService.creditReferralCommission(
+          order,
+          Number(order.bonusCoin ?? 0),
+        );
+      } catch (error) {
+        // The coin already went out; failing the approve now would invite a resend.
+        this.logger.error(
+          `Commission credit failed for manual order ${id} (code ${order.referralCode}) - credit it manually: ${error instanceof Error ? error.message : 'unknown error'}`,
+        );
+      }
+      return this.findOne(id);
+    }
+
+    if (result.rejected) {
+      // Provider definitely sent nothing: undo the claim and the budget.
+      await this.dataSource.transaction(async (manager) => {
+        await manager.query(
+          `UPDATE transactions SET payment_status = $2, paid_at = NULL, handled_by = NULL, handled_at = NULL WHERE id = $1`,
+          [id, previous],
+        );
+        if (chargesBudget) {
+          await manager.increment(
+            AdminProfile,
+            { userId: caller.id },
+            'coinLimit',
+            coin,
+          );
+        }
+      });
+      this.logger.warn(
+        `Manual order ${id}: coin send refused, order restored: ${result.response}`,
+      );
+      throw result.duplicate
+        ? codedError(
+            HttpStatus.CONFLICT,
+            'DUPLICATE_COIN_SEND',
+            result.response,
+          )
+        : codedError(
+            HttpStatus.BAD_GATEWAY,
+            'COIN_SEND_REJECTED',
+            `The provider refused the coin send: ${result.response}`,
+          );
+    }
+
+    // Timeout / 5xx: like LinkQu, stays paid with provider_status failed and the budget spent.
+    await this.transactionsService.markProviderResult(id, result);
+    this.logger.error(
+      `Manual order ${id}: coin send outcome unknown (${result.response}) - check Riwayat Kirim Koin before resending`,
+    );
+    throw codedError(
+      HttpStatus.BAD_GATEWAY,
+      'COIN_SEND_UNKNOWN',
+      'Cek Riwayat Kirim Koin sebelum mengirim ulang.',
+    );
+  }
+
+  /** PRD §5.6; same claim rule as approve. */
+  async reject(
+    id: string,
+    caller: AuthenticatedUser,
+    reason?: string,
+  ): Promise<ManualOrder> {
+    const order = await this.findManualOrFail(id);
+    if (!isHandleable(order)) {
+      throw this.notHandleable(order, 'ORDER_NOT_REJECTABLE');
+    }
+    const rejected = await affectedRows(
+      this.dataSource.manager,
+      `UPDATE transactions t SET payment_status = 'rejected', handled_by = $2, handled_at = now(), reject_reason = $4
+       WHERE t.id = $1 AND t.payment_status = $3 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
+      [id, caller.id, order.paymentStatus, reason ?? null],
+    );
+    if (!rejected) {
+      throw this.notHandleable(
+        await this.findManualOrFail(id),
+        'ORDER_NOT_REJECTABLE',
+      );
+    }
+    return this.findOne(id);
+  }
+
+  /** Paid/rejected: someone handled it first. Otherwise too old (or it changed mid-request). */
+  private notHandleable(
+    order: Transaction,
+    code: 'ORDER_NOT_APPROVABLE' | 'ORDER_NOT_REJECTABLE',
+  ): HttpException {
+    if (
+      order.paymentStatus === PaymentStatus.PAID ||
+      order.paymentStatus === PaymentStatus.REJECTED
+    ) {
+      return codedError(
+        HttpStatus.CONFLICT,
+        'ORDER_ALREADY_HANDLED',
+        `Order was already handled by ${order.handler?.name ?? 'another admin'}`,
+        {
+          handled_by: order.handler
+            ? { id: order.handler.id, name: order.handler.name }
+            : null,
+          manual_status: manualStatusOf(order),
+        },
+      );
+    }
+    return codedError(
+      HttpStatus.CONFLICT,
+      code,
+      `Manual order ${order.id} can no longer be ${code === 'ORDER_NOT_APPROVABLE' ? 'approved' : 'rejected'}`,
     );
   }
 
