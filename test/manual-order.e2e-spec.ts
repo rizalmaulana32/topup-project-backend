@@ -37,6 +37,8 @@ describe('Manual orders (e2e)', () => {
   let superadminToken: string;
   let adminToken: string;
   let adminUserId: string;
+  /** A second superadmin: manual orders are superadmin-only, and there can be several. */
+  let super2Id: string;
 
   const PNG = Buffer.from(
     '89504e470d0a1a0a0000000d4948445200000001000000010806000000',
@@ -51,7 +53,11 @@ describe('Manual orders (e2e)', () => {
     injectCoin,
     getBalance: jest.fn(() => Promise.resolve(1_000_000)),
   };
-  const notifier = { notifyManualOrderConfirmed: jest.fn() };
+  const notifier = {
+    notifyManualOrderConfirmed: jest.fn(),
+    registerDevice: jest.fn(),
+    unregisterDevice: jest.fn(),
+  };
 
   /** A fresh client IP per call, so the per-IP throttles never interfere. */
   let ipCounter = 0;
@@ -63,6 +69,7 @@ describe('Manual orders (e2e)', () => {
   const http = () => request(app.getHttpServer());
   const asSuperadmin = { Authorization: '' };
   const asAdmin = { Authorization: '' };
+  const asSuperadmin2 = { Authorization: '' };
 
   /** Moves an order's creation time back, e.g. ageOrder(id, '11 minutes'). */
   const ageOrder = (id: string, interval: string) =>
@@ -136,10 +143,22 @@ describe('Manual orders (e2e)', () => {
       createdBy: superadmin.id,
     });
 
+    const superadmin2 = await users.save(
+      users.create({
+        name: 'Root Dua',
+        email: 'root2.manual-order.e2e@example.com',
+        passwordHash,
+        role: UserRole.SUPERADMIN,
+        status: UserStatus.ACTIVE,
+      }),
+    );
+    super2Id = superadmin2.id;
+
     superadminToken = await login(superadmin.email, 'secret-password');
     adminToken = await login(admin.email, 'secret-password');
     asSuperadmin.Authorization = `Bearer ${superadminToken}`;
     asAdmin.Authorization = `Bearer ${adminToken}`;
+    asSuperadmin2.Authorization = `Bearer ${await login(superadmin2.email, 'secret-password')}`;
   });
 
   beforeEach(() => {
@@ -1268,25 +1287,25 @@ describe('Manual orders (e2e)', () => {
     });
 
     it('mine=true lists only what the caller handled, and counts follow', async () => {
-      const mine = await list('?tab=rejected&mine=true', asAdmin);
-      expect(mine.items.map((i) => i.id)).toEqual([ids.rejected]);
+      const mine = await list('?tab=paid&mine=true');
+      expect(mine.items.map((i) => i.id)).toEqual([ids.paid]);
       expect(mine.counts).toEqual({
         awaiting_confirmation: 0,
         awaiting_payment: 0,
         expired: 0,
-        paid: 0,
-        rejected: 1,
+        paid: 1,
+        rejected: 0,
       });
-      const superMine = await list('?tab=paid&mine=true');
-      expect(superMine.items.map((i) => i.id)).toEqual([ids.paid]);
-      expect(superMine.counts.rejected).toBe(0);
-      expect((await list('?tab=rejected&mine=false', asAdmin)).total).toBe(1);
+      // The other superadmin handled none of them.
+      const other = await list('?tab=paid&mine=true', asSuperadmin2);
+      expect(other.total).toBe(0);
+      expect((await list('?tab=paid&mine=false', asSuperadmin2)).total).toBe(1);
     });
 
     it('shows one order, and 404 for a LinkQu transaction or a cancelled order', async () => {
       const res = await http()
         .get(`/api/v1/admin/manual-orders/${ids.confirmedOld}`)
-        .set(asAdmin)
+        .set(asSuperadmin)
         .expect(200);
       expect((res.body as Body).data).toMatchObject({
         id: ids.confirmedOld,
@@ -1295,47 +1314,38 @@ describe('Manual orders (e2e)', () => {
       });
       await http()
         .get(`/api/v1/admin/manual-orders/${ids.cancelled}`)
-        .set(asAdmin)
+        .set(asSuperadmin)
         .expect(404);
       await http()
         .get('/api/v1/admin/manual-orders/TRX-LINKQU-E2E')
-        .set(asAdmin)
+        .set(asSuperadmin)
         .expect(404);
     });
 
-    it('rejects a deleted admin with 403 ADMIN_INACTIVE and other roles with 403', async () => {
+    it('is superadmin-only: role admin and other roles get 403 on list, detail, approve and reject', async () => {
+      for (const auth of [asAdmin]) {
+        await http().get('/api/v1/admin/manual-orders').set(auth).expect(403);
+        await http()
+          .get(`/api/v1/admin/manual-orders/${ids.confirmedOld}`)
+          .set(auth)
+          .expect(403);
+        await http()
+          .post(`/api/v1/admin/manual-orders/${ids.confirmedOld}/approve`)
+          .set(auth)
+          .expect(403);
+        await http()
+          .post(`/api/v1/admin/manual-orders/${ids.confirmedOld}/reject`)
+          .set(auth)
+          .send({})
+          .expect(403);
+      }
+      expect(injectCoin).not.toHaveBeenCalled();
+      expect((await list('')).items.map((i) => i.id)).toContain(
+        ids.confirmedOld,
+      );
+
       const users = dataSource.getRepository(User);
       const passwordHash = await bcrypt.hash('secret-password', 4);
-      const gone = await users.save(
-        users.create({
-          name: 'Gone Admin',
-          email: 'gone.manual-order.e2e@example.com',
-          passwordHash,
-          role: UserRole.ADMIN,
-          status: UserStatus.ACTIVE,
-        }),
-      );
-      await dataSource.getRepository(AdminProfile).save({
-        userId: gone.id,
-        coinLimit: '0.00',
-        totalCoinSent: '0.00',
-        createdBy: adminUserId,
-      });
-      const goneToken = await login(gone.email, 'secret-password');
-      await dataSource.query(
-        `UPDATE users SET status = 'inactive' WHERE id = $1`,
-        [gone.id],
-      );
-      await dataSource.query(
-        `UPDATE admin_profiles SET deleted_at = now() WHERE user_id = $1`,
-        [gone.id],
-      );
-      const res = await http()
-        .get('/api/v1/admin/manual-orders')
-        .set('Authorization', `Bearer ${goneToken}`)
-        .expect(403);
-      expect((res.body as ErrorBody).code).toBe('ADMIN_INACTIVE');
-
       const affiliator = await users.save(
         users.create({
           name: 'Aff',
@@ -1350,6 +1360,56 @@ describe('Manual orders (e2e)', () => {
         .get('/api/v1/admin/manual-orders')
         .set('Authorization', `Bearer ${affToken}`)
         .expect(403);
+    });
+
+    it('rejects a deactivated superadmin with 403 ADMIN_INACTIVE', async () => {
+      const users = dataSource.getRepository(User);
+      const gone = await users.save(
+        users.create({
+          name: 'Gone Root',
+          email: 'gone.manual-order.e2e@example.com',
+          passwordHash: await bcrypt.hash('secret-password', 4),
+          role: UserRole.SUPERADMIN,
+          status: UserStatus.ACTIVE,
+        }),
+      );
+      const goneToken = await login(gone.email, 'secret-password');
+      await dataSource.query(
+        `UPDATE users SET status = 'inactive' WHERE id = $1`,
+        [gone.id],
+      );
+      const res = await http()
+        .get('/api/v1/admin/manual-orders')
+        .set('Authorization', `Bearer ${goneToken}`)
+        .expect(403);
+      expect((res.body as ErrorBody).code).toBe('ADMIN_INACTIVE');
+    });
+  });
+
+  describe('admin devices', () => {
+    it('registers and unregisters push tokens for superadmins only', async () => {
+      for (const path of ['', '/unregister']) {
+        await http()
+          .post(`/api/v1/admin/devices${path}`)
+          .set(asAdmin)
+          .send({ token: 'admin-phone' })
+          .expect(403);
+      }
+      expect(notifier.registerDevice).not.toHaveBeenCalled();
+      expect(notifier.unregisterDevice).not.toHaveBeenCalled();
+
+      await http()
+        .post('/api/v1/admin/devices')
+        .set(asSuperadmin)
+        .send({ token: 'root-phone' })
+        .expect(201);
+      await http()
+        .post('/api/v1/admin/devices/unregister')
+        .set(asSuperadmin)
+        .send({ token: 'root-phone' })
+        .expect(201);
+      expect(notifier.registerDevice).toHaveBeenCalledTimes(1);
+      expect(notifier.unregisterDevice).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1390,21 +1450,6 @@ describe('Manual orders (e2e)', () => {
           }[]
         >(`SELECT * FROM transactions WHERE id = $1`, [id])
       )[0];
-    const budget = async () =>
-      (
-        await dataSource.query<
-          { coin_limit: string; total_coin_sent: string }[]
-        >(
-          `SELECT coin_limit, total_coin_sent FROM admin_profiles WHERE user_id = $1`,
-          [adminUserId],
-        )
-      )[0];
-    const setBudget = (limit: number) =>
-      dataSource.query(
-        `UPDATE admin_profiles SET coin_limit = $2, total_coin_sent = 0 WHERE user_id = $1`,
-        [adminUserId, limit],
-      );
-
     beforeAll(async () => {
       superadminId = await userIdOf('root.manual-order.e2e@example.com');
     });
@@ -1442,7 +1487,10 @@ describe('Manual orders (e2e)', () => {
 
     it('approve and reject at the same time: one wins', async () => {
       const o = await order();
-      const [a, r] = await Promise.all([approve(o.id), reject(o.id, asAdmin)]);
+      const [a, r] = await Promise.all([
+        approve(o.id),
+        reject(o.id, asSuperadmin2),
+      ]);
       expect([a.status, r.status].sort()).toEqual([201, 409]);
       const approveWon = a.status === 201;
       expect(injectCoin).toHaveBeenCalledTimes(approveWon ? 1 : 0);
@@ -1454,55 +1502,17 @@ describe('Manual orders (e2e)', () => {
       );
     });
 
-    it('admin with too little coin_limit gets 400 INSUFFICIENT_COIN_LIMIT and nothing changes', async () => {
-      await setBudget(1000);
-      const o = await order();
-      const res = await approve(o.id, asAdmin).expect(400);
-      const body = res.body as ErrorBody;
-      expect(body.code).toBe('INSUFFICIENT_COIN_LIMIT');
-      expect(body.data).toEqual({
-        coin_limit: '1000.00',
-        needed: o.coin.toFixed(2),
-      });
-      expect(await row(o.id)).toMatchObject({
-        payment_status: 'pending',
-        handled_by: null,
-        paid_at: null,
-      });
-      expect(await budget()).toEqual({
-        coin_limit: '1000.00',
-        total_coin_sent: '0.00',
-      });
-      expect(injectCoin).not.toHaveBeenCalled();
-    });
-
-    it('admin approve deducts coin_limit and adds total_coin_sent', async () => {
-      await setBudget(100000);
-      const o = await order();
-      const res = await approve(o.id, asAdmin).expect(201);
-      expect((res.body as Body).data).toMatchObject({
-        payment_status: 'paid',
-        provider_status: 'success',
-        handled_by: { id: adminUserId, name: 'Admin Budi' },
-      });
-      expect(await budget()).toEqual({
-        coin_limit: (100000 - o.coin).toFixed(2),
-        total_coin_sent: o.coin.toFixed(2),
-      });
-    });
-
-    it('superadmin approves an unconfirmed order without touching any coin_limit', async () => {
-      await setBudget(100000);
+    it('approves an unconfirmed order, leaving every admin coin_limit alone', async () => {
       const o = await order({ confirmed: false });
       await approve(o.id).expect(201);
-      expect(await budget()).toEqual({
-        coin_limit: '100000.00',
-        total_coin_sent: '0.00',
-      });
+      const [{ coin_limit }] = await dataSource.query<{ coin_limit: string }[]>(
+        `SELECT coin_limit FROM admin_profiles WHERE user_id = $1`,
+        [adminUserId],
+      );
+      expect(coin_limit).toBe('100000.00');
     });
 
-    it('a definite rejection restores status, handler and coin_limit', async () => {
-      await setBudget(100000);
+    it('a definite rejection restores status and handler', async () => {
       const o = await order();
       const before = await row(o.id);
       injectCoin.mockResolvedValueOnce({
@@ -1510,7 +1520,7 @@ describe('Manual orders (e2e)', () => {
         rejected: true,
         response: 'user banned',
       });
-      const res = await approve(o.id, asAdmin).expect(502);
+      const res = await approve(o.id, asSuperadmin2).expect(502);
       expect((res.body as ErrorBody).code).toBe('COIN_SEND_REJECTED');
       expect(await row(o.id)).toMatchObject({
         payment_status: 'pending',
@@ -1520,12 +1530,8 @@ describe('Manual orders (e2e)', () => {
         paid_at: null,
         customer_confirmed_at: before.customer_confirmed_at,
       });
-      expect(await budget()).toEqual({
-        coin_limit: '100000.00',
-        total_coin_sent: '0.00',
-      });
       // And it can be tried again.
-      await approve(o.id, asAdmin).expect(201);
+      await approve(o.id, asSuperadmin2).expect(201);
     });
 
     it('a definite rejection puts an expired order back to expired, not pending', async () => {
@@ -1666,11 +1672,10 @@ describe('Manual orders (e2e)', () => {
       });
     });
 
-    it('an unknown outcome stays paid/failed and keeps the limit spent', async () => {
-      await setBudget(100000);
+    it('an unknown outcome stays paid/failed', async () => {
       const o = await order();
       injectCoin.mockResolvedValueOnce({ success: false, response: 'timeout' });
-      const res = await approve(o.id, asAdmin).expect(502);
+      const res = await approve(o.id, asSuperadmin2).expect(502);
       const body = res.body as ErrorBody;
       expect(body.code).toBe('COIN_SEND_UNKNOWN');
       expect(body.message).toBe(
@@ -1679,11 +1684,7 @@ describe('Manual orders (e2e)', () => {
       expect(await row(o.id)).toMatchObject({
         payment_status: 'paid',
         provider_status: 'failed',
-        handled_by: adminUserId,
-      });
-      expect(await budget()).toEqual({
-        coin_limit: (100000 - o.coin).toFixed(2),
-        total_coin_sent: '0.00',
+        handled_by: super2Id,
       });
     });
 
@@ -1770,14 +1771,14 @@ describe('Manual orders (e2e)', () => {
       const o = await order({ confirmed: false });
       const res = await reject(
         o.id,
-        asAdmin,
+        asSuperadmin2,
         'Transfer tidak ditemukan',
       ).expect(201);
       expect((res.body as Body).data).toMatchObject({
         payment_status: 'rejected',
         manual_status: 'rejected',
         reject_reason: 'Transfer tidak ditemukan',
-        handled_by: { id: adminUserId, name: 'Admin Budi' },
+        handled_by: { id: super2Id, name: 'Root Dua' },
         can_approve: false,
       });
       expect(await statusOf(o.id)).toMatchObject({
@@ -1808,12 +1809,12 @@ describe('Manual orders (e2e)', () => {
     it('answers ORDER_ALREADY_HANDLED for an order already paid or rejected', async () => {
       const paid = await order();
       await approve(paid.id).expect(201);
-      const r = await reject(paid.id, asAdmin).expect(409);
+      const r = await reject(paid.id, asSuperadmin2).expect(409);
       expect((r.body as ErrorBody).code).toBe('ORDER_ALREADY_HANDLED');
 
       const rejected = await order();
       await reject(rejected.id).expect(201);
-      const a = await approve(rejected.id, asAdmin).expect(409);
+      const a = await approve(rejected.id, asSuperadmin2).expect(409);
       expect(a.body as ErrorBody).toMatchObject({
         code: 'ORDER_ALREADY_HANDLED',
         data: {

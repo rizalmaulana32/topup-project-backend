@@ -96,7 +96,7 @@ Everything below is prefixed with `/api/v1`. Auth-protected routes need `Authori
 
 ### Manual orders — customer (public, no login needed)
 
-Manual payment (QRIS, bank transfer or e-wallet, see manual payment methods below) is a real order, offered when `payment_mode` is `manual`: a unique code (Rp 1–100, next in one global sequence after the newest manual order's, wrapping to 1, skipping codes whose total is still in use) makes the total traceable on the bank statement, the customer presses "Saya sudah bayar", admin phones get a push, and an admin approves. Rules: PRD `2026-11-23-order-manual-design.md` (yaytopup_admin_mobile repo). Errors carry a `code`: `{ statusCode, code, message, data? }`.
+Manual payment (QRIS, bank transfer or e-wallet, see manual payment methods below) is a real order, offered when `payment_mode` is `manual`: a unique code (Rp 1–100, next in one global sequence after the newest manual order's, wrapping to 1, skipping codes whose total is still in use) makes the total traceable on the bank statement, the customer presses "Saya sudah bayar", superadmin phones get a push, and a superadmin approves (role `admin` only sends coin, via `/admin-panel`). Rules: PRD `2026-11-23-order-manual-design.md` (yaytopup_admin_mobile repo). Errors carry a `code`: `{ statusCode, code, message, data? }`.
 
 | Method | Path | What it does |
 |---|---|---|
@@ -178,24 +178,24 @@ An admin can create a Partial Berjangka schedule (send `amount_per_send` every `
 | `POST` | `/admin-panel/manual-topups/:id/pause` / `resume` / `cancel` | Manage one own schedule |
 | `GET` | `/admin-panel/transfers` | Every individual coin send across all own top-ups, newest first. `?status=success\|failed&limit&offset` |
 
-### Admin app devices (role `superadmin` or `admin`)
+### Admin app devices (role `superadmin` only)
 
-FCM tokens of the admin mobile app. An inactive user or an admin whose profile was deleted gets `403 { statusCode, code: "ADMIN_INACTIVE", message }`.
+FCM tokens of the admin mobile app; only active superadmins get the manual-order push. Other roles get `403`; an inactive superadmin gets `403 { statusCode, code: "ADMIN_INACTIVE", message }`.
 
 | Method | Path | What it does |
 |---|---|---|
 | `POST` | `/admin/devices` | Body `{ token, platform? }` (`platform` is `android`). Registers the caller's phone; a token registered to another account moves to the caller. → `{ registered: true }` |
 | `POST` | `/admin/devices/unregister` | Body `{ token }`. Removes the caller's token (on logout). Idempotent. → `{ unregistered: true }` |
 
-### Order Manual (role `superadmin` or `admin`)
+### Order Manual (role `superadmin` only)
 
-Same rules on web and the admin app. An inactive user or a deleted admin gets `403 ADMIN_INACTIVE`.
+Same rules on web and the admin app. Role `admin` (and every other role) gets `403`; an inactive superadmin gets `403 ADMIN_INACTIVE`. Orders an admin handled before this change keep their `handled_by`.
 
 | Method | Path | What it does |
 |---|---|---|
 | `GET` | `/admin/manual-orders` | `?tab=awaiting_confirmation\|awaiting_payment\|expired\|paid\|rejected&mine=false&limit=20&offset=0` → `{ items, total, limit, offset, counts }`. `awaiting_confirmation` oldest confirmation first, other tabs newest first; `expired` only < 24 h; `mine=true` = handled by the caller (counts too) |
 | `GET` | `/admin/manual-orders/:id` | One order (items here and in the list carry `manual_payment`); `404` for LinkQu transactions and cancelled orders |
-| `POST` | `/admin/manual-orders/:id/approve` | Sends `coin_amount` (coin_sends source `MANUAL_ORDER`), credits referral commission like a LinkQu payment, no platform revenue. Role `admin`: charged to `coin_limit`. One atomic claim, so two approves send once. `409 ORDER_ALREADY_HANDLED / ORDER_NOT_APPROVABLE / DUPLICATE_COIN_SEND`, `400 INSUFFICIENT_COIN_LIMIT`, `502 COIN_SEND_REJECTED` (order and limit restored) / `COIN_SEND_UNKNOWN` (stays paid + provider failed; check Riwayat Kirim Koin) |
+| `POST` | `/admin/manual-orders/:id/approve` | Sends `coin_amount` (coin_sends source `MANUAL_ORDER`), credits referral commission like a LinkQu payment, no platform revenue. One atomic claim, so two approves send once. `409 ORDER_ALREADY_HANDLED / ORDER_NOT_APPROVABLE / DUPLICATE_COIN_SEND`, `502 COIN_SEND_REJECTED` (order restored) / `COIN_SEND_UNKNOWN` (stays paid + provider failed; check Riwayat Kirim Koin) |
 | `POST` | `/admin/manual-orders/:id/reject` | Body `{ reason? }` (≤ 200 chars, shown to the customer). `409 ORDER_ALREADY_HANDLED / ORDER_NOT_REJECTABLE` |
 
 Superadmin extras: `GET/PATCH /admin/settings` carry `payment_mode` (`linkqu` default; `manual` needs an active method, else `400 NO_ACTIVE_MANUAL_METHOD`); `GET /admin/transactions` and its export filter on `payment_method` (`linkqu`, `manual_qris`, `manual_transfer`, `manual_ewallet`), items carry `paymentMethod`, the export has a `Metode` column.
