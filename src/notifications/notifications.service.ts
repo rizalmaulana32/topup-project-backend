@@ -91,7 +91,13 @@ export function buildManualOrderMessage(
     data: { type: 'manual_order_confirmed', transaction_id: order.id },
     android: {
       priority: 'high',
-      notification: { channelId: 'manual_orders', sound: 'default' },
+      // The app clears the tray entry by this tag once the order is handled;
+      // a second push for the same order replaces it instead of stacking.
+      notification: {
+        channelId: 'manual_orders',
+        sound: 'default',
+        tag: order.id,
+      },
     },
   };
 }

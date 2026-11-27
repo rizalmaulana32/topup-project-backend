@@ -92,7 +92,11 @@ describe('buildManualOrderMessage', () => {
       },
       android: {
         priority: 'high',
-        notification: { channelId: 'manual_orders', sound: 'default' },
+        notification: {
+          channelId: 'manual_orders',
+          sound: 'default',
+          tag: 'TRX-20261123-0123',
+        },
       },
     });
   });
