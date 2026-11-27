@@ -22,6 +22,7 @@
     "migration:generate": "npm run typeorm -- migration:generate -d src/data-source.ts",
     "migration:revert": "npm run typeorm -- migration:revert -d src/data-source.ts",
     "seed:super-affiliates": "ts-node scripts/seed-super-affiliates.ts",
+    "check:fcm": "ts-node scripts/check-fcm.ts",
     "migration:run": "typeorm migration:run -d dist/data-source.js"
   },
   "dependencies": {
@@ -39,6 +40,7 @@
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "exceljs": "4.4.0",
+    "firebase-admin": "^13.10.0",
     "nodemailer": "^9.0.5",
     "passport-jwt": "^4.0.1",
     "pg": "^8.22.0",
@@ -94,5 +96,8 @@
     ],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node"
+  },
+  "overrides": {
+    "@firebase/database-compat": "2.1.7"
   }
 }

@@ -200,7 +200,7 @@ export class AdminController {
   @Get('affiliates/:id/transactions')
   @ApiOperation({
     summary:
-      "One page of an affiliate's referred transactions (gateway + manual), same items as referred_transactions in GET /admin/affiliates/:id. Filters: search, status, source, date_from/date_to, weekday, amount_min/amount_max.",
+      "One page of an affiliate's referred transactions (gateway + manual orders + manual sends), same items as referred_transactions in GET /admin/affiliates/:id. Filters: search, status, source, date_from/date_to, weekday, amount_min/amount_max.",
   })
   @ApiParam({ name: 'id', description: 'The affiliate PROFILE ID' })
   async listAffiliateTransactions(
@@ -469,6 +469,7 @@ export class AdminController {
         admin_account_holder: settings.adminAccountHolder,
         manual_qris_enabled: settings.manualQrisEnabled,
         has_manual_qris: settings.manualQrisMimeType !== null,
+        manual_bank_accounts: settings.manualBankAccounts,
       },
     };
   }
@@ -491,6 +492,7 @@ export class AdminController {
       adminAccountNumber: dto.admin_account_number,
       adminAccountHolder: dto.admin_account_holder,
       manualQrisEnabled: dto.manual_qris_enabled,
+      manualBankAccounts: dto.manual_bank_accounts,
     });
     return {
       success: true,
@@ -507,6 +509,7 @@ export class AdminController {
         admin_account_holder: settings.adminAccountHolder,
         manual_qris_enabled: settings.manualQrisEnabled,
         has_manual_qris: settings.manualQrisMimeType !== null,
+        manual_bank_accounts: settings.manualBankAccounts,
       },
     };
   }
@@ -800,7 +803,7 @@ export class AdminController {
   @Get('transactions/export')
   @ApiOperation({
     summary:
-      'Download the successful (paid) transactions as an .xlsx file. Filters: transaction_id, date_from/date_to, referral_code, target_user_id, amount_min/amount_max, as in GET /transactions; status is always paid, and limit/offset are ignored (max 10000 rows, newest first). Built in memory per request, nothing is stored on the server.',
+      'Download the successful (paid) transactions as an .xlsx file. Filters: transaction_id, date_from/date_to, referral_code, target_user_id, amount_min/amount_max, payment_method, as in GET /transactions; status is always paid, and limit/offset are ignored (max 10000 rows, newest first). Built in memory per request, nothing is stored on the server.',
   })
   async exportTransactions(
     @Query() query: ListTransactionsDto,
@@ -809,6 +812,7 @@ export class AdminController {
       // Only successful transactions are exported (client request, 2026-11-07).
       status: PaymentStatus.PAID,
       transactionId: query.transaction_id,
+      paymentMethod: query.payment_method,
       dateFrom: query.date_from,
       dateTo: query.date_to,
       referralCode: query.referral_code,
@@ -838,6 +842,7 @@ export class AdminController {
         provider_fee: toNumber(t.providerFee),
         cost_basis: toNumber(t.costBasis),
         payment_status: t.paymentStatus,
+        payment_method: t.paymentMethod,
         provider_status: t.providerStatus,
         linkqu_reference: t.linkQuReference,
       })),
@@ -845,11 +850,15 @@ export class AdminController {
   }
 
   @Get('transactions')
-  @ApiOperation({ summary: 'Monitor transactions' })
+  @ApiOperation({
+    summary:
+      'Monitor transactions. payment_method=linkqu|manual_qris|manual_transfer filters by how it was paid; each item carries paymentMethod.',
+  })
   async listTransactions(@Query() query: ListTransactionsDto) {
     const result = await this.transactionsService.findAll({
       status: query.status,
       transactionId: query.transaction_id,
+      paymentMethod: query.payment_method,
       dateFrom: query.date_from,
       dateTo: query.date_to,
       referralCode: query.referral_code,
@@ -1273,6 +1282,7 @@ const TRANSACTION_EXPORT_COLUMNS: [string, string][] = [
   ['provider_fee', 'Provider Fee'],
   ['cost_basis', 'Cost Basis'],
   ['payment_status', 'Payment Status'],
+  ['payment_method', 'Metode'],
   ['provider_status', 'Provider Status'],
   ['linkqu_reference', 'LinkQu Reference'],
 ];

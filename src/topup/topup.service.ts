@@ -28,7 +28,16 @@ import {
   CUSTOM_AMOUNT_EXTRA_COIN_PER_MILLE,
   MIN_CUSTOM_AMOUNT_RUPIAH,
 } from './custom-amount-pricing.util';
-import { PaymentStatus } from '../transactions/entities/transaction.entity';
+import {
+  PaymentStatus,
+  Transaction,
+} from '../transactions/entities/transaction.entity';
+import {
+  effectivePaymentStatus,
+  isManualPaymentMethod,
+  MANUAL_ORDER_EXPIRY_MINUTES,
+  manualExpiresAt,
+} from '../transactions/manual-order.util';
 
 @Injectable()
 export class TopupService {
@@ -69,9 +78,11 @@ export class TopupService {
 
     // Public and polled every 5s: DB only (no LinkQu call), and nothing the
     // customer didn't already see at checkout (no referral, cost or fee).
+    const manual = isManualPaymentMethod(transaction.paymentMethod);
     return {
       transaction_id: transaction.id,
-      payment_status: transaction.paymentStatus,
+      // A manual order past its 10 minutes reads expired before the cron flips it.
+      payment_status: effectivePaymentStatus(transaction),
       provider_status: transaction.providerStatus,
       product_name: transaction.product?.name ?? null,
       // Total coin sent, bonus included - the same sum handleInvoicePaid sends.
@@ -84,10 +95,17 @@ export class TopupService {
       gross_amount: transaction.grossAmount,
       target_user_id: transaction.targetUserId,
       created_at: transaction.createdAt,
-      // Invoice deadline; payment_status flips to expired within ~1 min after (reconciliation cron).
-      expired_at: invoiceExpiresAt(transaction.createdAt),
+      // LinkQu: invoice deadline, pending flips to expired within ~1 min after
+      // (reconciliation cron). Manual: the 10 minutes to press "Saya sudah bayar".
+      expired_at: manual
+        ? manualExpiresAt(transaction.createdAt)
+        : invoiceExpiresAt(transaction.createdAt),
       paid_at: transaction.paidAt,
       completed_at: transaction.completedAt,
+      payment_method: transaction.paymentMethod,
+      customer_confirmed_at: transaction.customerConfirmedAt,
+      unique_code: transaction.uniqueCode,
+      reject_reason: transaction.rejectReason,
     };
   }
 
@@ -117,10 +135,14 @@ export class TopupService {
       manual_qris_url: this.isManualQrisShown(settings)
         ? `/api/v1/topup/manual-qris?v=${settings.updatedAt.getTime()}`
         : null,
+      manual_transfer_enabled: settings.manualBankAccounts.length > 0,
+      manual_bank_accounts: settings.manualBankAccounts,
+      manual_order_expiry_minutes: MANUAL_ORDER_EXPIRY_MINUTES,
     };
   }
 
-  private isManualQrisShown(settings: PlatformSettings): boolean {
+  /** Also decides whether checkout-manual accepts manual_qris. */
+  isManualQrisShown(settings: PlatformSettings): boolean {
     return settings.manualQrisEnabled && settings.manualQrisMimeType !== null;
   }
 
@@ -304,35 +326,10 @@ export class TopupService {
     }
 
     if (injectResult.success) {
-      // The bonus coin is charged to whichever of the affiliate / super
-      // affiliate earns the bigger gross commission (tie -> affiliate), so
-      // the SA is credited first to settle who absorbs it.
-      let affiliateCommission = '0.00';
-      let superAffiliateCommission = '0.00';
-      if (transaction.referralCode) {
-        const sa =
-          await this.superAffiliatesService.creditCommissionForTransaction({
-            referralCode: transaction.referralCode,
-            transactionId: transaction.id,
-            grossAmount: transaction.grossAmount,
-            bonusDeduction: bonusCoin.toFixed(2),
-            affiliateGross: await this.affiliatesService.grossCommission(
-              transaction.referralCode,
-              transaction.grossAmount,
-            ),
-          });
-        superAffiliateCommission = sa.amount;
-        affiliateCommission =
-          await this.affiliatesService.creditCommissionForTransaction({
-            referralCode: transaction.referralCode,
-            transactionId: transaction.id,
-            originalAmount: transaction.grossAmount,
-            bonusDeduction: sa.bonusCharged ? '0.00' : bonusCoin.toFixed(2),
-          });
-      }
-      const commissionPaid = (
-        Number(affiliateCommission) + Number(superAffiliateCommission)
-      ).toFixed(2);
+      const commissionPaid = await this.creditReferralCommission(
+        transaction,
+        bonusCoin,
+      );
 
       let linkQuFee = '0.00';
       try {
@@ -363,6 +360,44 @@ export class TopupService {
         providerFee: linkQuFee,
       });
     }
+  }
+
+  /**
+   * Credits the affiliate and super affiliate for a paid, delivered
+   * transaction and returns their total (0.00 without a referral code).
+   * Shared by the LinkQu webhook and the manual-order Approve; LinkQu's fee
+   * and platform revenue stay in handleInvoicePaid.
+   */
+  async creditReferralCommission(
+    transaction: Pick<Transaction, 'id' | 'referralCode' | 'grossAmount'>,
+    bonusCoin: number,
+  ): Promise<string> {
+    if (!transaction.referralCode) {
+      return '0.00';
+    }
+    // The bonus coin is charged to whichever of the affiliate / super
+    // affiliate earns the bigger gross commission (tie -> affiliate), so
+    // the SA is credited first to settle who absorbs it.
+    const sa = await this.superAffiliatesService.creditCommissionForTransaction(
+      {
+        referralCode: transaction.referralCode,
+        transactionId: transaction.id,
+        grossAmount: transaction.grossAmount,
+        bonusDeduction: bonusCoin.toFixed(2),
+        affiliateGross: await this.affiliatesService.grossCommission(
+          transaction.referralCode,
+          transaction.grossAmount,
+        ),
+      },
+    );
+    const affiliateCommission =
+      await this.affiliatesService.creditCommissionForTransaction({
+        referralCode: transaction.referralCode,
+        transactionId: transaction.id,
+        originalAmount: transaction.grossAmount,
+        bonusDeduction: sa.bonusCharged ? '0.00' : bonusCoin.toFixed(2),
+      });
+    return (Number(affiliateCommission) + Number(sa.amount)).toFixed(2);
   }
 
   /**

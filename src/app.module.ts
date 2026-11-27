@@ -17,6 +17,8 @@ import { AdminModule } from './admin/admin.module';
 import { ContactModule } from './contact/contact.module';
 import { ManualTopupModule } from './manual-topup/manual-topup.module';
 import { SuperAffiliatesModule } from './super-affiliates/super-affiliates.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { ManualOrdersModule } from './manual-orders/manual-orders.module';
 
 @Module({
   imports: [
@@ -49,6 +51,8 @@ import { SuperAffiliatesModule } from './super-affiliates/super-affiliates.modul
     ContactModule,
     ManualTopupModule,
     SuperAffiliatesModule,
+    NotificationsModule,
+    ManualOrdersModule,
   ],
   controllers: [AppController, ServerStatusController],
   providers: [AppService],

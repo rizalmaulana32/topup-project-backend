@@ -86,7 +86,7 @@ export class AffiliatesController {
   @ApiBearerAuth()
   @ApiOperation({
     summary:
-      'One page of own referred transactions (gateway + manual), same items as dashboard referred_transactions. Filters: search, status, source, date_from/date_to, weekday, amount_min/amount_max.',
+      'One page of own referred transactions (gateway + manual orders + manual sends), same items as dashboard referred_transactions. Filters: search, status, source, date_from/date_to, weekday, amount_min/amount_max.',
   })
   async transactions(
     @Req() request: Request & { user: AuthenticatedUser },

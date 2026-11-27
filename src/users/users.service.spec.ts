@@ -68,7 +68,10 @@ describe('UsersService', () => {
       await service.archiveEmailForReuse('42');
 
       expect(updateMock).toHaveBeenCalledTimes(1);
-      const [id, patch] = updateMock.mock.calls[0] as [string, { email: string }];
+      const [id, patch] = updateMock.mock.calls[0] as [
+        string,
+        { email: string },
+      ];
       expect(id).toBe('42');
       expect(patch.email).toMatch(/^deleted-\d+-affiliate@example\.com$/);
     });

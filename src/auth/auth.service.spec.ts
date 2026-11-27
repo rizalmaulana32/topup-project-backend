@@ -122,6 +122,40 @@ describe('AuthService', () => {
       ).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
+    it('rejects the refresh token of an inactive (e.g. deleted admin) user', async () => {
+      verifyMock.mockReturnValue({
+        sub: '1',
+        role: UserRole.ADMIN,
+        type: 'refresh',
+      });
+      findByIdOrFailMock.mockResolvedValue({
+        ...user,
+        status: UserStatus.INACTIVE,
+      });
+
+      await expect(
+        service.refreshAccessToken('refresh.jwt'),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(signMock).not.toHaveBeenCalled();
+    });
+
+    it('still refreshes a pending-approval user', async () => {
+      verifyMock.mockReturnValue({
+        sub: '1',
+        role: UserRole.AFFILIATOR,
+        type: 'refresh',
+      });
+      findByIdOrFailMock.mockResolvedValue({
+        ...user,
+        status: UserStatus.PENDING_APPROVAL,
+      });
+      signMock.mockReturnValue('new-access.jwt');
+
+      await expect(service.refreshAccessToken('refresh.jwt')).resolves.toEqual({
+        access_token: 'new-access.jwt',
+      });
+    });
+
     it('rejects an invalid or expired token', async () => {
       verifyMock.mockImplementation(() => {
         throw new Error('jwt expired');

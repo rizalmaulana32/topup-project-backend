@@ -4,6 +4,7 @@ import { In, IsNull, Not, Repository } from 'typeorm';
 import { insertWithOrderId } from '../common/utils/id-generator.util';
 import { whereJakartaDate } from '../common/utils/list-query.util';
 import {
+  PaymentMethod,
   PaymentStatus,
   ProviderStatus,
   Transaction,
@@ -86,6 +87,7 @@ export class TransactionsService {
   async findAll(params: {
     status?: PaymentStatus;
     transactionId?: string;
+    paymentMethod?: PaymentMethod;
     dateFrom?: string;
     dateTo?: string;
     referralCode?: string;
@@ -111,6 +113,11 @@ export class TransactionsService {
     if (params.transactionId) {
       query.andWhere('t.id = :transactionId', {
         transactionId: params.transactionId,
+      });
+    }
+    if (params.paymentMethod) {
+      query.andWhere('t.payment_method = :paymentMethod', {
+        paymentMethod: params.paymentMethod,
       });
     }
     whereJakartaDate(query, 't.created_at', params.dateFrom, params.dateTo);
@@ -168,6 +175,9 @@ export class TransactionsService {
     const result = await this.transactionRepository.update(
       {
         id: transactionId,
+        // Manual orders are paid only by an admin's Approve, never by a
+        // LinkQu callback, reconciliation or simulate-paid.
+        paymentMethod: PaymentMethod.LINKQU,
         // EXPIRED too: a last-second payment whose callback lands after the
         // reconciliation cron expired it is still money received.
         paymentStatus: In([PaymentStatus.PENDING, PaymentStatus.EXPIRED]),

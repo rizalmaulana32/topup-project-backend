@@ -24,7 +24,11 @@ import { SuperAffiliateProfile } from '../super-affiliates/entities/super-affili
 import { PROVIDER_TOP_UP_PORT } from '../provider/provider-top-up.port';
 import type { ProviderTopUpPort } from '../provider/provider-top-up.port';
 import { SettingsService } from '../settings/settings.service';
-import { Transaction } from '../transactions/entities/transaction.entity';
+import {
+  PaymentStatus,
+  Transaction,
+} from '../transactions/entities/transaction.entity';
+import { isManualPaymentMethod } from '../transactions/manual-order.util';
 import { TransactionsService } from '../transactions/transactions.service';
 import { User, UserRole, UserStatus } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
@@ -214,7 +218,7 @@ export class AffiliatesService {
     return { referred, commissions: commissionHistory.map(historyItem) };
   }
 
-  /** One filtered page of referred_transactions (gateway + manual). */
+  /** One filtered page of referred_transactions (gateway + manual orders + manual sends). */
   async listReferredTransactions(
     profile: AffiliatorProfile,
     filter: HistoryFilter,
@@ -457,16 +461,22 @@ export class AffiliatesService {
       created_at: log.createdAt,
     });
 
-    // Gateway checkouts and successful manual sends under the current code, newest first.
+    // Gateway checkouts, customer manual orders (not ones the customer
+    // cancelled: no money came in) and successful manual sends under the
+    // current code, newest first.
     const referred = [
-      ...referredTransactions.map((transaction) => ({
-        transaction_id: transaction.id,
-        source: 'gateway' as const,
-        ...momoInfo(transaction.id),
-        payment_status: transaction.paymentStatus,
-        gross_amount: transaction.grossAmount,
-        created_at: transaction.createdAt,
-      })),
+      ...referredTransactions
+        .filter((t) => t.paymentStatus !== PaymentStatus.CANCELLED)
+        .map((transaction) => ({
+          transaction_id: transaction.id,
+          source: isManualPaymentMethod(transaction.paymentMethod)
+            ? ('manual_order' as const)
+            : ('gateway' as const),
+          ...momoInfo(transaction.id),
+          payment_status: transaction.paymentStatus,
+          gross_amount: transaction.grossAmount,
+          created_at: transaction.createdAt,
+        })),
       ...manualSends
         .filter((m) => affiliateCode && m.referral_code === affiliateCode)
         .map((m) => ({

@@ -1,8 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class AddApprovedAtToCommissionWithdrawals1792200000000
-  implements MigrationInterface
-{
+export class AddApprovedAtToCommissionWithdrawals1792200000000 implements MigrationInterface {
   name = 'AddApprovedAtToCommissionWithdrawals1792200000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {

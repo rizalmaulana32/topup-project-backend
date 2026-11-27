@@ -1,5 +1,12 @@
 import { Column, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
 
+/** Stored and served exactly in this shape (GET /topup/config, /admin/settings). */
+export interface ManualBankAccount {
+  bank_name: string;
+  account_number: string;
+  account_holder: string;
+}
+
 /**
  * Singleton row (id is always 1) holding global, superadmin-configurable
  * platform rules (SRS-ADM-02, SRS-ADM-03). Per-affiliate commission
@@ -164,6 +171,14 @@ export class PlatformSettings {
   /** Whether the manual QRIS is shown publicly (GET /topup/config, /topup/manual-qris). */
   @Column({ name: 'manual_qris_enabled', type: 'boolean', default: false })
   manualQrisEnabled: boolean;
+
+  /** Bank accounts for manual transfer orders (max 5); Transfer Bank is offered iff non-empty. */
+  @Column({
+    name: 'manual_bank_accounts',
+    type: 'jsonb',
+    default: () => "'[]'",
+  })
+  manualBankAccounts: ManualBankAccount[];
 
   @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;

@@ -43,7 +43,7 @@ export class TopupController {
   @Get('config')
   @ApiOperation({
     summary:
-      'Public top-up page config (no auth): whether the 0.7% extra coin is currently on, its rate, and the minimum custom amount - for banners/validation before the customer types a nominal. Use /topup/estimate for actual coin numbers.',
+      'Public top-up page config (no auth): whether the 0.7% extra coin is currently on, its rate, and the minimum custom amount - for banners/validation before the customer types a nominal. Use /topup/estimate for actual coin numbers. Manual payment: manual_qris_enabled/manual_qris_url, manual_transfer_enabled (true iff manual_bank_accounts is non-empty), manual_bank_accounts, manual_order_expiry_minutes (10).',
   })
   async getConfig() {
     const data = await this.topupService.getPublicConfig();

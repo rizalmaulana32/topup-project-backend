@@ -13,6 +13,8 @@ export type CoinSendStatus = 'pending' | 'success' | 'rejected' | 'unknown';
 export const MANUAL_COIN_SEND_SOURCES = [
   'MANUAL_TOPUP',
   'ADMIN_MANUAL_TRANSFER',
+  /** Approve of a manual (QRIS statis / transfer bank) order. */
+  'MANUAL_ORDER',
 ];
 
 /** Every injectCoin attempt, from any flow - what CoinSendGuard checks for duplicates. */

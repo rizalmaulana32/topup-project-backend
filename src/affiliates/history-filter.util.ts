@@ -1,7 +1,7 @@
 /**
  * Server-side filter + page for the affiliate history lists
  * (referred transactions, commission history). They're built in memory
- * (gateway transactions merged with manual sends, usernames from a live
+ * (gateway transactions and manual orders merged with manual sends, usernames from a live
  * MomoLive lookup), so they're filtered in memory too.
  * ponytail: loads and looks up the affiliate's whole history per request,
  * same cost as the detail endpoint; move to SQL + a stored username if an
@@ -11,7 +11,8 @@ export interface HistoryFilter {
   search?: string;
   /** paid = paid/success/settlement, pending, expired = anything else. */
   status?: 'paid' | 'pending' | 'expired';
-  source?: 'gateway' | 'manual';
+  /** gateway = LinkQu checkout, manual_order = customer QRIS statis/transfer order, manual = admin coin send. */
+  source?: 'gateway' | 'manual_order' | 'manual';
   type?: string;
   /** YYYY-MM-DD, inclusive, Asia/Jakarta. */
   dateFrom?: string;
