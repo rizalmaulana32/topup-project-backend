@@ -166,10 +166,12 @@ Everything here needs a superadmin JWT. There's no self-registration for admins 
 
 For manual coin-sender accounts created by a superadmin via `POST /admin/manual-admins`. Everything is scoped to the logged-in admin from the access token — no admin id in any URL. A superadmin token gets `403` here; the superadmin equivalents are under `/admin`.
 
+An admin can create a Partial Berjangka schedule (send `amount_per_send` every `interval_seconds` until `total_amount` is sent) with the same fields as `POST /admin/manual-topups`; each send is deducted from `coin_limit` when it goes out (nothing is reserved up front), and a schedule pauses automatically when the limit runs out, continuing via `resume` after a superadmin tops the limit up.
+
 | Method | Path | What it does |
 |---|---|---|
 | `GET` | `/admin-panel/me` | Own profile, `referral_code`, `coin_limit` (remaining coin that can be sent), `committed_coin` (still to be sent by unfinished schedules — informational, not reserved) and a transfer summary |
-| `POST` | `/admin-panel/manual-topups` | Send coin to a MomoLive ID. Body: `{ momo_user_id, total_amount, customer_name?, amount_per_send?, interval_minutes? }` — the last two together make it a schedule. Rejected with `400` if `total_amount` exceeds the remaining `coin_limit`; a schedule that later finds the limit used up auto-pauses until the limit is topped up |
+| `POST` | `/admin-panel/manual-topups` | Send coin to a MomoLive ID. Body: `{ momo_user_id, total_amount, customer_name?, amount_per_send?, interval_seconds? }` (min 5; legacy `interval_minutes` still accepted) — `amount_per_send` + interval together make it a schedule. Rejected with `400` if `total_amount` exceeds the remaining `coin_limit`; a schedule that later finds the limit used up auto-pauses until the limit is topped up |
 | `GET` | `/admin-panel/manual-topups` | Own manual top-ups. `?status=active\|completed\|cancelled\|paused&limit&offset` |
 | `GET` | `/admin-panel/manual-topups/:id/sends` | Per-send history of one own top-up (someone else's → `404`) |
 | `POST` | `/admin-panel/manual-topups/:id/pause` / `resume` / `cancel` | Manage one own schedule |
