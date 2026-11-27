@@ -124,6 +124,42 @@ describe('Topup (e2e)', () => {
       .expect(404);
   });
 
+  it('ignores payment_mode manual: checkout-custom and the webhook still work', async () => {
+    const setMode = (mode: string) =>
+      transactionRepository.query(
+        `INSERT INTO platform_settings (id, payment_mode) VALUES (1, $1)
+         ON CONFLICT (id) DO UPDATE SET payment_mode = EXCLUDED.payment_mode`,
+        [mode],
+      );
+    await setMode('manual');
+    try {
+      const checkoutResponse = await request(app.getHttpServer())
+        .post('/api/v1/topup/checkout-custom')
+        .send({ amount: 21000, target_user_id: '11223345' })
+        .expect(201);
+      const { transaction_id } = (
+        checkoutResponse.body as { data: { transaction_id: string } }
+      ).data;
+      await request(app.getHttpServer())
+        .post('/api/v1/webhooks/linkqu/payment')
+        .send({
+          partner_reff: transaction_id,
+          amount: 21000,
+          va_number: '7136490000031689',
+          username: 'LI307GXIN',
+          status: 'FAILED',
+          signature: TEST_SIGNATURE,
+        })
+        .expect(200);
+      const row = await transactionRepository.findOneByOrFail({
+        id: transaction_id,
+      });
+      expect(row.paymentStatus).toBe(PaymentStatus.FAILED);
+    } finally {
+      await setMode('linkqu');
+    }
+  });
+
   it('marks a transaction failed on a non-success LinkQu callback status', async () => {
     const checkoutResponse = await request(app.getHttpServer())
       .post('/api/v1/topup/checkout-custom')

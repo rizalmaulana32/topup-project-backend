@@ -106,7 +106,7 @@ describe('Manual orders (e2e)', () => {
     dataSource = moduleFixture.get(DataSource);
     const users: Repository<User> = moduleFixture.get(getRepositoryToken(User));
     await dataSource.query(
-      'TRUNCATE TABLE manual_topup_sends, manual_topups, admin_profiles, commission_withdrawals, commission_logs, transactions, affiliator_profiles, platform_withdrawals, platform_revenue_logs, platform_settings, coin_sends, device_tokens, users, products RESTART IDENTITY CASCADE',
+      'TRUNCATE TABLE manual_topup_sends, manual_topups, admin_profiles, commission_withdrawals, commission_logs, transactions, manual_payment_methods, affiliator_profiles, platform_withdrawals, platform_revenue_logs, platform_settings, coin_sends, device_tokens, users, products RESTART IDENTITY CASCADE',
     );
 
     const passwordHash = await bcrypt.hash('secret-password', 4);
@@ -164,91 +164,336 @@ describe('Manual orders (e2e)', () => {
     await app.close();
   });
 
-  describe('settings', () => {
-    /** 400 from the field's own validation, not from whitelisting an unknown field. */
-    const expectFieldError = (body: unknown, fragment: string) => {
-      const messages = JSON.stringify((body as { message: unknown }).message);
-      expect(messages).not.toContain('should not exist');
-      expect(messages).toContain(fragment);
-    };
+  /** Ids of the manual payment methods set up below (QRIS is the default for checkout). */
+  const method = { qris: '', bank: '', ewallet: '' };
 
-    const account = (n: number) => ({
-      bank_name: `Bank ${n}`,
-      account_number: `12345${n}`,
-      account_holder: `PT Contoh ${n}`,
-    });
-
-    it('rejects more than 5 bank accounts', async () => {
-      await http()
+  describe('manual payment methods and payment_mode', () => {
+    type Method = Record<string, unknown> & { id: string };
+    const create = (body: Record<string, unknown>) =>
+      http()
+        .post('/api/v1/admin/manual-payment-methods')
+        .set(asSuperadmin)
+        .send(body);
+    const patch = (id: string, body: Record<string, unknown>) =>
+      http()
+        .patch(`/api/v1/admin/manual-payment-methods/${id}`)
+        .set(asSuperadmin)
+        .send(body);
+    const remove = (id: string) =>
+      http()
+        .delete(`/api/v1/admin/manual-payment-methods/${id}`)
+        .set(asSuperadmin);
+    const upload = (id: string) =>
+      http()
+        .post(`/api/v1/admin/manual-payment-methods/${id}/image`)
+        .set(asSuperadmin)
+        .attach('file', PNG, 'qris.png');
+    const setMode = (payment_mode: string) =>
+      http()
         .patch('/api/v1/admin/settings')
         .set(asSuperadmin)
-        .send({ manual_bank_accounts: [1, 2, 3, 4, 5, 6].map(account) })
-        .expect(400)
-        .then((res) => expectFieldError(res.body, 'no more than 5'));
-    });
+        .send({ payment_mode });
+    const codeOf = (res: { body: unknown }) =>
+      (res.body as { code: string }).code;
+    const config = async () =>
+      (
+        (await http().get('/api/v1/topup/config').expect(200)).body as {
+          data: Record<string, unknown>;
+        }
+      ).data;
 
-    it('rejects an account number with non-digits', async () => {
-      await http()
-        .patch('/api/v1/admin/settings')
-        .set(asSuperadmin)
-        .send({
-          manual_bank_accounts: [{ ...account(1), account_number: '12a' }],
-        })
-        .expect(400)
-        .then((res) => expectFieldError(res.body, 'account_number'));
-    });
-
-    it('rejects an account with a missing field', async () => {
-      await http()
-        .patch('/api/v1/admin/settings')
-        .set(asSuperadmin)
-        .send({
-          manual_bank_accounts: [
-            { bank_name: 'BCA', account_number: '1', account_holder: '' },
-          ],
-        })
-        .expect(400)
-        .then((res) => expectFieldError(res.body, 'account_holder'));
-    });
-
-    it('rejects null instead of a list with 400', async () => {
-      await http()
-        .patch('/api/v1/admin/settings')
-        .set(asSuperadmin)
-        .send({ manual_bank_accounts: null })
-        .expect(400)
-        .then((res) => expectFieldError(res.body, 'manual_bank_accounts'));
-    });
-
-    it('stores the list as given and offers manual transfer', async () => {
-      const accounts = [account(1), account(2)];
-      const patched = await http()
-        .patch('/api/v1/admin/settings')
-        .set(asSuperadmin)
-        .send({ manual_bank_accounts: accounts })
-        .expect(200);
-      expect(
-        (patched.body as { data: { manual_bank_accounts: unknown } }).data
-          .manual_bank_accounts,
-      ).toEqual(accounts);
-
+    it('starts in linkqu mode with no manual methods in the config', async () => {
       const settings = await http()
         .get('/api/v1/admin/settings')
         .set(asSuperadmin)
         .expect(200);
-      expect(
-        (settings.body as { data: { manual_bank_accounts: unknown } }).data
-          .manual_bank_accounts,
-      ).toEqual(accounts);
-
-      const config = await http().get('/api/v1/topup/config').expect(200);
-      expect(
-        (config.body as { data: Record<string, unknown> }).data,
-      ).toMatchObject({
-        manual_transfer_enabled: true,
-        manual_bank_accounts: accounts,
+      const data = (settings.body as { data: Record<string, unknown> }).data;
+      expect(data.payment_mode).toBe('linkqu');
+      for (const gone of [
+        'manual_bank_accounts',
+        'manual_qris_enabled',
+        'has_manual_qris',
+      ]) {
+        expect(Object.keys(data)).not.toContain(gone);
+      }
+      const cfg = await config();
+      expect(cfg).toMatchObject({
+        payment_mode: 'linkqu',
+        manual_payment_methods: [],
         manual_order_expiry_minutes: 10,
       });
+      for (const gone of [
+        'manual_qris_enabled',
+        'manual_qris_url',
+        'manual_transfer_enabled',
+        'manual_bank_accounts',
+      ]) {
+        expect(Object.keys(cfg)).not.toContain(gone);
+      }
+    });
+
+    it('refuses manual mode without an active method', async () => {
+      const res = await setMode('manual').expect(400);
+      expect(codeOf(res)).toBe('NO_ACTIVE_MANUAL_METHOD');
+    });
+
+    it('validates per type', async () => {
+      await create({ type: 'bank', name: 'BCA' }).expect(400);
+      await create({
+        type: 'bank',
+        name: 'BCA',
+        account_number: '1234',
+        account_holder: 'PT Contoh',
+      }).expect(400);
+      await create({
+        type: 'ewallet',
+        name: 'DANA',
+        account_number: '0812abc',
+        account_holder: 'YAY',
+      }).expect(400);
+      await create({
+        type: 'ewallet',
+        name: 'DANA',
+        account_number: '081234567890',
+      }).expect(400);
+      await create({
+        type: 'bank',
+        name: 'x'.repeat(51),
+        account_number: '1234567890',
+        account_holder: 'PT Contoh',
+      }).expect(400);
+      await create({
+        type: 'qris',
+        name: 'QRIS',
+        account_number: '12345',
+      }).expect(400);
+      const res = await create({
+        type: 'qris',
+        name: 'QRIS',
+        is_active: true,
+      }).expect(400);
+      expect(codeOf(res)).toBe('QRIS_IMAGE_REQUIRED');
+    });
+
+    it('creates QRIS (active after its image), a bank and an e-wallet', async () => {
+      const qris = (
+        (await create({ type: 'qris', name: 'QRIS' }).expect(201)).body as {
+          data: Method;
+        }
+      ).data;
+      expect(qris).toMatchObject({
+        type: 'qris',
+        account_number: null,
+        account_holder: null,
+        has_image: false,
+        image_url: null,
+        is_active: false,
+        sort_order: 0,
+      });
+      const activate = await patch(qris.id, { is_active: true }).expect(400);
+      expect(codeOf(activate)).toBe('QRIS_IMAGE_REQUIRED');
+      const uploaded = await upload(qris.id).expect(201);
+      expect((uploaded.body as { data: Method }).data).toMatchObject({
+        has_image: true,
+      });
+      await patch(qris.id, { is_active: true }).expect(200);
+      method.qris = qris.id;
+
+      const bank = (
+        (
+          await create({
+            type: 'bank',
+            name: 'BCA',
+            account_number: '1234567890',
+            account_holder: 'PT Contoh',
+            is_active: true,
+            sort_order: 1,
+          }).expect(201)
+        ).body as { data: Method }
+      ).data;
+      method.bank = bank.id;
+      const upToBank = await upload(bank.id).expect(400);
+      expect(upToBank.status).toBe(400);
+
+      const ewallet = (
+        (
+          await create({
+            type: 'ewallet',
+            name: 'DANA',
+            account_number: '081234567890',
+            account_holder: 'YAY',
+            is_active: true,
+            sort_order: 2,
+          }).expect(201)
+        ).body as { data: Method }
+      ).data;
+      method.ewallet = ewallet.id;
+
+      // type can't change.
+      await patch(bank.id, { type: 'ewallet' }).expect(400);
+    });
+
+    it('caps manual methods at 10 (not counting deleted ones)', async () => {
+      const extra: string[] = [];
+      for (let i = 0; i < 7; i += 1) {
+        const res = await create({ type: 'qris', name: `Extra ${i}` }).expect(
+          201,
+        );
+        extra.push((res.body as { data: Method }).data.id);
+      }
+      const eleventh = await create({
+        type: 'qris',
+        name: 'One too many',
+      }).expect(400);
+      expect(codeOf(eleventh)).toBe('MANUAL_METHOD_LIMIT');
+      for (const id of extra) await remove(id).expect(200);
+      await create({ type: 'qris', name: 'Fits again' })
+        .expect(201)
+        .then((res) => remove((res.body as { data: Method }).data.id));
+    });
+
+    it('lists active and inactive methods in order; the config only active ones in manual mode', async () => {
+      const inactive = (
+        (
+          await create({
+            type: 'bank',
+            name: 'BRI (off)',
+            account_number: '9876543210',
+            account_holder: 'PT Contoh',
+            sort_order: 3,
+          }).expect(201)
+        ).body as { data: Method }
+      ).data;
+      const listed = (
+        (
+          await http()
+            .get('/api/v1/admin/manual-payment-methods')
+            .set(asSuperadmin)
+            .expect(200)
+        ).body as { data: Method[] }
+      ).data;
+      expect(listed.map((m) => m.name)).toEqual([
+        'QRIS',
+        'BCA',
+        'DANA',
+        'BRI (off)',
+      ]);
+      expect(Object.keys(listed[0]).sort()).toEqual(
+        [
+          'id',
+          'type',
+          'name',
+          'account_number',
+          'account_holder',
+          'has_image',
+          'image_url',
+          'is_active',
+          'sort_order',
+          'created_at',
+          'updated_at',
+        ].sort(),
+      );
+
+      await setMode('manual').expect(200);
+      const cfg = await config();
+      expect(cfg.payment_mode).toBe('manual');
+      const methods = cfg.manual_payment_methods as Record<string, unknown>[];
+      expect(methods.map((m) => m.name)).toEqual(['QRIS', 'BCA', 'DANA']);
+      expect(methods[2]).toEqual({
+        id: method.ewallet,
+        type: 'ewallet',
+        name: 'DANA',
+        account_number: '081234567890',
+        account_holder: 'YAY',
+        image_url: null,
+      });
+      const imageUrl = methods[0].image_url as string;
+      expect(imageUrl).toMatch(
+        new RegExp(
+          `^/api/v1/topup/manual-payment-methods/${method.qris}/image\\?v=\\d+$`,
+        ),
+      );
+      const image = await http().get(imageUrl).expect(200);
+      expect(image.headers['content-type']).toBe('image/png');
+      await remove(inactive.id).expect(200);
+    });
+
+    it('never lets manual mode lose its last active method', async () => {
+      const spare = (
+        (await create({ type: 'qris', name: 'Spare' }).expect(201)).body as {
+          data: Method;
+        }
+      ).data;
+      await upload(spare.id).expect(201);
+      await patch(spare.id, { is_active: true }).expect(200);
+      // Turn the others off: spare is then the only active one.
+      for (const id of [method.qris, method.bank, method.ewallet]) {
+        await patch(id, { is_active: false }).expect(200);
+      }
+      expect(
+        codeOf(await patch(spare.id, { is_active: false }).expect(400)),
+      ).toBe('NO_ACTIVE_MANUAL_METHOD');
+      expect(codeOf(await remove(spare.id).expect(400))).toBe(
+        'NO_ACTIVE_MANUAL_METHOD',
+      );
+      // Allowed again once the mode is linkqu.
+      await setMode('linkqu').expect(200);
+      expect((await config()).manual_payment_methods).toEqual([]);
+      for (const id of [method.qris, method.bank, method.ewallet]) {
+        await patch(id, { is_active: true }).expect(200);
+      }
+      await setMode('manual').expect(200);
+      await remove(spare.id).expect(200);
+    });
+
+    it('soft-deletes: gone from the lists, the public image still served', async () => {
+      const old = (
+        (await create({ type: 'qris', name: 'Old QRIS' }).expect(201)).body as {
+          data: Method;
+        }
+      ).data;
+      await upload(old.id).expect(201);
+      await remove(old.id).expect(200);
+      const listed = (
+        (
+          await http()
+            .get('/api/v1/admin/manual-payment-methods')
+            .set(asSuperadmin)
+            .expect(200)
+        ).body as { data: Method[] }
+      ).data;
+      expect(listed.map((m) => m.id)).not.toContain(old.id);
+      await http()
+        .get(`/api/v1/topup/manual-payment-methods/${old.id}/image`)
+        .expect(200);
+      await http()
+        .get(`/api/v1/admin/manual-payment-methods/${old.id}/image`)
+        .set(asSuperadmin)
+        .expect(404);
+      await http()
+        .get(`/api/v1/topup/manual-payment-methods/${method.bank}/image`)
+        .expect(404);
+      const [{ deleted_at }] = await dataSource.query<
+        { deleted_at: Date | null }[]
+      >(`SELECT deleted_at FROM manual_payment_methods WHERE id = $1`, [
+        old.id,
+      ]);
+      expect(deleted_at).not.toBeNull();
+    });
+
+    it('is superadmin-only', async () => {
+      await http()
+        .get('/api/v1/admin/manual-payment-methods')
+        .set(asAdmin)
+        .expect(403);
+    });
+
+    it('removed the old manual QRIS endpoints', async () => {
+      await http().get('/api/v1/topup/manual-qris').expect(404);
+      await http()
+        .get('/api/v1/admin/settings/manual-qris')
+        .set(asSuperadmin)
+        .expect(404);
     });
   });
 
@@ -264,33 +509,36 @@ describe('Manual orders (e2e)', () => {
     http()
       .post('/api/v1/topup/checkout-manual')
       .set('CF-Connecting-IP', fromIp)
-      .send({ payment_method: 'manual_qris', ...body });
+      .send({ manual_payment_method_id: method.qris, ...body });
 
-  /** Fills codes 1..500 of `amount` with live filler orders, except `free`. */
+  /**
+   * Fills codes 1..100 of `amount` with live filler orders, except `free`.
+   * An hour old, so the newest real order still decides the next code.
+   */
   const fillCodes = (amount: number, free: number[]) =>
     dataSource.query(
-      `INSERT INTO transactions (id, target_user_id, gross_amount, payment_status, provider_status, payment_method, unique_code)
-       SELECT 'TRX-FILL-' || $1 || '-' || g, 'filler', $1::int + g, 'pending', 'pending', 'manual_qris', g
-       FROM generate_series(1, 500) g WHERE g <> ALL($2::int[])`,
+      `INSERT INTO transactions (id, target_user_id, gross_amount, payment_status, provider_status, payment_method, unique_code, created_at)
+       SELECT 'TRX-FILL-' || $1 || '-' || g, 'filler', $1::int + g, 'pending', 'pending', 'manual_qris', g, now() - interval '1 hour'
+       FROM generate_series(1, 100) g WHERE g <> ALL($2::int[])`,
       [amount, free],
     );
+  /** The code the newest manual order got. */
+  const lastCode = async () =>
+    (
+      await dataSource.query<{ unique_code: number }[]>(
+        `SELECT unique_code FROM transactions WHERE payment_method <> 'linkqu' AND unique_code IS NOT NULL ORDER BY created_at DESC LIMIT 1`,
+      )
+    )[0].unique_code;
+  const next = (code: number) => (code % 100) + 1;
   const dropFillers = () =>
     dataSource.query(`DELETE FROM transactions WHERE id LIKE 'TRX-FILL-%'`);
 
   describe('checkout-manual', () => {
     beforeAll(async () => {
       await http()
-        .post('/api/v1/admin/settings/manual-qris')
-        .set(asSuperadmin)
-        .attach('file', PNG, 'qris.png')
-        .expect(201);
-      await http()
         .patch('/api/v1/admin/settings')
         .set(asSuperadmin)
-        .send({
-          manual_qris_enabled: true,
-          custom_amount_extra_coin_enabled: true,
-        })
+        .send({ custom_amount_extra_coin_enabled: true })
         .expect(200);
     });
 
@@ -305,7 +553,7 @@ describe('Manual orders (e2e)', () => {
       const code = data.unique_code as number;
       expect(Number.isInteger(code)).toBe(true);
       expect(code).toBeGreaterThanOrEqual(1);
-      expect(code).toBeLessThanOrEqual(500);
+      expect(code).toBeLessThanOrEqual(100);
       expect(data).toEqual({
         transaction_id: expect.stringMatching(/^TRX-\d{8}-\d{4}$/) as string,
         payment_token: expect.stringMatching(/^[A-Za-z0-9_-]{43,}$/) as string,
@@ -317,6 +565,16 @@ describe('Manual orders (e2e)', () => {
         coin_amount: (50000 + code).toFixed(2),
         bonus_coin: '0.00',
         expires_at: expect.any(String) as string,
+        manual_payment: {
+          method_id: method.qris,
+          type: 'qris',
+          name: 'QRIS',
+          account_number: null,
+          account_holder: null,
+          image_url: expect.stringMatching(
+            /^\/api\/v1\/topup\/manual-payment-methods\/.+\/image\?v=\d+$/,
+          ) as string,
+        },
       });
 
       const [row] = await dataSource.query<
@@ -343,41 +601,190 @@ describe('Manual orders (e2e)', () => {
       ).toBe(10 * 60_000);
     });
 
-    it('rejects a disabled method with 400 MANUAL_METHOD_DISABLED', async () => {
-      await http()
-        .patch('/api/v1/admin/settings')
-        .set(asSuperadmin)
-        .send({ manual_bank_accounts: [] })
-        .expect(200);
-      const res = await checkout({
-        amount: 50000,
-        target_user_id: '2000002',
-        payment_method: 'manual_transfer',
-      }).expect(400);
-      expect((res.body as ErrorBody).code).toBe('MANUAL_METHOD_DISABLED');
-      await http()
-        .patch('/api/v1/admin/settings')
+    it('rejects with 400 MANUAL_METHOD_DISABLED: linkqu mode, inactive, deleted or unknown method', async () => {
+      const disabled = async (body: Record<string, unknown>) => {
+        const res = await checkout({
+          amount: 50000,
+          target_user_id: '2000002',
+          ...body,
+        }).expect(400);
+        expect((res.body as ErrorBody).code).toBe('MANUAL_METHOD_DISABLED');
+      };
+      const setMode = (payment_mode: string) =>
+        http()
+          .patch('/api/v1/admin/settings')
+          .set(asSuperadmin)
+          .send({ payment_mode })
+          .expect(200);
+
+      await setMode('linkqu');
+      await disabled({});
+      await setMode('manual');
+
+      const off = await http()
+        .post('/api/v1/admin/manual-payment-methods')
         .set(asSuperadmin)
         .send({
-          manual_bank_accounts: [
-            {
-              bank_name: 'BCA',
-              account_number: '1234567890',
-              account_holder: 'PT Contoh',
-            },
-          ],
+          type: 'bank',
+          name: 'Mandiri',
+          account_number: '1112223334',
+          account_holder: 'PT Contoh',
         })
+        .expect(201);
+      const offId = (off.body as Body<{ id: string }>).data.id;
+      await disabled({ manual_payment_method_id: offId });
+      await http()
+        .delete(`/api/v1/admin/manual-payment-methods/${offId}`)
+        .set(asSuperadmin)
+        .expect(200);
+      await disabled({ manual_payment_method_id: offId });
+      await disabled({
+        manual_payment_method_id: '00000000-0000-4000-8000-000000000000',
+      });
+      // The old field is gone from the body.
+      await checkout({
+        amount: 50000,
+        target_user_id: '2000002',
+        payment_method: 'manual_qris',
+      }).expect(400);
+    });
+
+    it('takes payment_method from the method type and keeps the snapshot when the method changes', async () => {
+      const viaBank = await checkout({
+        amount: 52000,
+        target_user_id: '2000030',
+        manual_payment_method_id: method.bank,
+      }).expect(201);
+      const bankData = (viaBank.body as Body).data;
+      expect(bankData.payment_method).toBe('manual_transfer');
+      expect(bankData.manual_payment).toEqual({
+        method_id: method.bank,
+        type: 'bank',
+        name: 'BCA',
+        account_number: '1234567890',
+        account_holder: 'PT Contoh',
+        image_url: null,
+      });
+
+      const viaEwallet = await checkout({
+        amount: 52000,
+        target_user_id: '2000031',
+        manual_payment_method_id: method.ewallet,
+      }).expect(201);
+      const ewalletId = (viaEwallet.body as Body).data.transaction_id as string;
+      expect((viaEwallet.body as Body).data.payment_method).toBe(
+        'manual_ewallet',
+      );
+      const [stored] = await dataSource.query<
+        { payment_method: string; manual_payment_method_id: string }[]
+      >(
+        `SELECT payment_method, manual_payment_method_id FROM transactions WHERE id = $1`,
+        [ewalletId],
+      );
+      expect(stored).toEqual({
+        payment_method: 'manual_ewallet',
+        manual_payment_method_id: method.ewallet,
+      });
+
+      await http()
+        .patch(`/api/v1/admin/manual-payment-methods/${method.bank}`)
+        .set(asSuperadmin)
+        .send({ name: 'BCA Baru', account_number: '5555555555' })
+        .expect(200);
+      const status = (
+        (
+          await http()
+            .get(
+              `/api/v1/topup/transactions/${bankData.transaction_id as string}`,
+            )
+            .expect(200)
+        ).body as Body
+      ).data;
+      expect(status.manual_payment).toEqual(bankData.manual_payment);
+      const detail = (
+        (
+          await http()
+            .get(
+              `/api/v1/admin/manual-orders/${bankData.transaction_id as string}`,
+            )
+            .set(asSuperadmin)
+            .expect(200)
+        ).body as Body
+      ).data;
+      expect(detail.manual_payment).toEqual(bankData.manual_payment);
+      await http()
+        .patch(`/api/v1/admin/manual-payment-methods/${method.bank}`)
+        .set(asSuperadmin)
+        .send({ name: 'BCA', account_number: '1234567890' })
         .expect(200);
     });
 
+    it('hands out codes in sequence, wrapping 100 -> 1', async () => {
+      const codes: number[] = [];
+      const start = await lastCode();
+      for (const id of ['2000040', '2000041', '2000042']) {
+        const res = await checkout({
+          amount: 53000,
+          target_user_id: id,
+        }).expect(201);
+        codes.push((res.body as Body).data.unique_code as number);
+      }
+      expect(codes).toEqual([
+        next(start),
+        next(next(start)),
+        next(next(next(start))),
+      ]);
+
+      await dataSource.query(
+        `UPDATE transactions SET unique_code = 100 WHERE target_user_id = '2000042'`,
+      );
+      const wrapped = await checkout({
+        amount: 53500,
+        target_user_id: '2000043',
+      }).expect(201);
+      expect((wrapped.body as Body).data.unique_code).toBe(1);
+    });
+
+    it('skips a code whose total is in use and keeps totals unique', async () => {
+      const start = await lastCode();
+      // Only the next code's total is taken.
+      await dataSource.query(
+        `INSERT INTO transactions (id, target_user_id, gross_amount, payment_status, provider_status, payment_method, unique_code, created_at)
+         VALUES ('TRX-FILL-54000', 'filler', $1, 'pending', 'pending', 'manual_qris', $2, now() - interval '1 hour')`,
+        [54000 + next(start), next(start)],
+      );
+      const res = await checkout({
+        amount: 54000,
+        target_user_id: '2000044',
+      }).expect(201);
+      expect((res.body as Body).data.unique_code).toBe(next(next(start)));
+      const [{ dupes }] = await dataSource.query<{ dupes: number }[]>(
+        `SELECT count(*)::int AS dupes FROM (
+           SELECT gross_amount FROM transactions
+           WHERE payment_method <> 'linkqu' AND payment_status = 'pending'
+           GROUP BY gross_amount HAVING count(*) > 1) d`,
+      );
+      expect(dupes).toBe(0);
+    });
+
+    it('gives two concurrent checkouts different codes', async () => {
+      const [a, b] = await Promise.all([
+        checkout({ amount: 55000, target_user_id: '2000045' }),
+        checkout({ amount: 56000, target_user_id: '2000046' }),
+      ]);
+      expect([a.status, b.status]).toEqual([201, 201]);
+      const codes = [a, b].map((r) => (r.body as Body).data.unique_code);
+      expect(codes[0]).not.toBe(codes[1]);
+    });
+
     it('lets only one of two concurrent checkouts take the last free total', async () => {
-      await fillCodes(70000, [500]);
+      await fillCodes(70000, [100]);
       // Hold the winning INSERT open for 0.5 s: without the checkout lock the
       // other request reads the same free code meanwhile and takes it too.
       await dataSource.query(`
         CREATE OR REPLACE FUNCTION e2e_slow_insert() RETURNS trigger AS $$
         BEGIN
-          IF NEW.gross_amount = 70500 THEN PERFORM pg_sleep(0.5); END IF;
+          IF NEW.gross_amount = 70100 THEN PERFORM pg_sleep(0.5); END IF;
           RETURN NEW;
         END $$ LANGUAGE plpgsql`);
       await dataSource.query(
@@ -395,20 +802,20 @@ describe('Manual orders (e2e)', () => {
       expect(statuses).toEqual([201, 503]);
       const ok = a.status === 201 ? a : b;
       const full = a.status === 201 ? b : a;
-      expect((ok.body as Body).data.gross_amount).toBe('70500.00');
+      expect((ok.body as Body).data.gross_amount).toBe('70100.00');
       expect((full.body as ErrorBody).code).toBe('UNIQUE_CODE_EXHAUSTED');
     });
 
     it('treats expired orders younger than 24h as taken, older ones as free', async () => {
       await fillCodes(80000, []);
       await dataSource.query(
-        `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-499'`,
+        `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-99'`,
       );
       await dataSource.query(
         `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '25 hours' WHERE id = 'TRX-FILL-80000-1'`,
       );
       await dataSource.query(
-        `UPDATE transactions SET payment_status = 'rejected' WHERE id = 'TRX-FILL-80000-250'`,
+        `UPDATE transactions SET payment_status = 'rejected' WHERE id = 'TRX-FILL-80000-50'`,
       );
       const codes: number[] = [];
       for (const id of ['2000005', '2000006']) {
@@ -418,7 +825,7 @@ describe('Manual orders (e2e)', () => {
         }).expect(201);
         codes.push((res.body as Body).data.unique_code as number);
       }
-      expect(codes.sort((x, y) => x - y)).toEqual([1, 250]);
+      expect(codes.sort((x, y) => x - y)).toEqual([1, 50]);
       const third = await checkout({
         amount: 80000,
         target_user_id: '2000007',
@@ -563,6 +970,7 @@ describe('Manual orders (e2e)', () => {
           grossAmount: order.grossAmount,
           targetUserId: '3000001',
           paymentMethod: 'manual_qris',
+          methodName: 'QRIS',
         }),
       );
 
@@ -714,6 +1122,7 @@ describe('Manual orders (e2e)', () => {
     'handled_by',
     'handled_at',
     'reject_reason',
+    'manual_payment',
     'can_approve',
     'can_reject',
   ].sort();
@@ -1169,6 +1578,26 @@ describe('Manual orders (e2e)', () => {
       expect((res.body as ErrorBody).code).toBe('COIN_SEND_REJECTED');
     });
 
+    it('still approves and rejects running orders after payment_mode switches to linkqu', async () => {
+      const toApprove = await order();
+      const toReject = await order();
+      const setMode = (payment_mode: string) =>
+        http()
+          .patch('/api/v1/admin/settings')
+          .set(asSuperadmin)
+          .send({ payment_mode })
+          .expect(200);
+      await setMode('linkqu');
+      try {
+        await approve(toApprove.id).expect(201);
+        await reject(toReject.id).expect(201);
+        expect((await row(toApprove.id)).payment_status).toBe('paid');
+        expect((await row(toReject.id)).payment_status).toBe('rejected');
+      } finally {
+        await setMode('manual');
+      }
+    });
+
     describe('state changing between loading the order and claiming it', () => {
       const repo = (): Repository<Transaction> =>
         app.get(getRepositoryToken(Transaction));
@@ -1424,6 +1853,10 @@ describe('Manual orders (e2e)', () => {
         expect(Object.keys(item)).not.toContain('paymentTokenHash');
       }
 
+      await http()
+        .get('/api/v1/admin/transactions?payment_method=manual_ewallet')
+        .set(asSuperadmin)
+        .expect(200);
       await http()
         .get('/api/v1/admin/transactions?payment_method=bitcoin')
         .set(asSuperadmin)
