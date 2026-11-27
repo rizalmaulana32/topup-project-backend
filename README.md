@@ -96,17 +96,18 @@ Everything below is prefixed with `/api/v1`. Auth-protected routes need `Authori
 
 ### Manual orders — customer (public, no login needed)
 
-Manual payment (static QRIS or bank transfer) is a real order: a unique code (Rp 1–500) makes the total traceable on the bank statement, the customer presses "Saya sudah bayar", admin phones get a push, and an admin approves. Rules: PRD `2026-11-23-order-manual-design.md` (yaytopup_admin_mobile repo). Errors carry a `code`: `{ statusCode, code, message, data? }`.
+Manual payment (QRIS, bank transfer or e-wallet, see manual payment methods below) is a real order, offered when `payment_mode` is `manual`: a unique code (Rp 1–100, next in one global sequence after the newest manual order's, wrapping to 1, skipping codes whose total is still in use) makes the total traceable on the bank statement, the customer presses "Saya sudah bayar", admin phones get a push, and an admin approves. Rules: PRD `2026-11-23-order-manual-design.md` (yaytopup_admin_mobile repo). Errors carry a `code`: `{ statusCode, code, message, data? }`.
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/topup/config` | Also returns `manual_qris_enabled`, `manual_qris_url`, `manual_transfer_enabled` (true iff bank accounts are set), `manual_bank_accounts`, `manual_order_expiry_minutes` (10) |
-| `POST` | `/topup/checkout-manual` | Body `{ amount, target_user_id, target_zone_id?, affiliate_code?, payment_method: manual_qris\|manual_transfer }`. 5 per 10 min per IP. Pricing = checkout-custom without the 0.7% extra coin; `gross_amount` and `coin_amount` both include `unique_code`. Returns `payment_token` once (only its SHA-256 is stored). `409 ACTIVE_MANUAL_ORDER` (one running order per Momo ID), `400 MANUAL_METHOD_DISABLED`, `503 UNIQUE_CODE_EXHAUSTED` |
+| `GET` | `/topup/config` | Also returns `payment_mode` (`linkqu`\|`manual`), `manual_payment_methods` (active ones `{ id, type: qris\|bank\|ewallet, name, account_number, account_holder, image_url }` in display order; always `[]` in `linkqu` mode), `manual_order_expiry_minutes` (10) |
+| `GET` | `/topup/manual-payment-methods/:id/image` | A method's QRIS image (the `image_url` above). Still served for inactive and deleted methods so old orders keep it; `404` if none |
+| `POST` | `/topup/checkout-manual` | Body `{ amount, target_user_id, target_zone_id?, affiliate_code?, manual_payment_method_id }`. 5 per 10 min per IP. `payment_method` follows the method type (`qris`→`manual_qris`, `bank`→`manual_transfer`, `ewallet`→`manual_ewallet`). Pricing = checkout-custom without the 0.7% extra coin; `gross_amount` and `coin_amount` both include `unique_code`. Returns `payment_token` once (only its SHA-256 is stored) and `manual_payment` (the method as of checkout, kept on the order). `409 ACTIVE_MANUAL_ORDER` (one running order per Momo ID), `400 MANUAL_METHOD_DISABLED` (`linkqu` mode, or the method is missing/inactive/deleted), `503 UNIQUE_CODE_EXHAUSTED` |
 | `POST` | `/topup/transactions/:id/confirm-payment` | Body `{ payment_token }`, 10/min per IP, `200`. Once; within 10 minutes, or late on an order expired less than 24 h ago. Sends the FCM push. `403 INVALID_PAYMENT_TOKEN`, `409 ORDER_NOT_CONFIRMABLE` |
 | `POST` | `/topup/transactions/:id/cancel` | Body `{ payment_token }`, 10/min per IP, `200`. Only unconfirmed, within 10 minutes. `409 ORDER_NOT_CANCELLABLE` |
-| `GET` | `/topup/transactions/:id` | Also returns `payment_method`, `customer_confirmed_at`, `unique_code`, `reject_reason`; for manual orders `expired_at` = created + 10 min and an unconfirmed order past it already reads `expired` |
+| `GET` | `/topup/transactions/:id` | Also returns `payment_method`, `customer_confirmed_at`, `unique_code`, `reject_reason`, `manual_payment` (null for LinkQu and for old orders it couldn't be filled in for); for manual orders `expired_at` = created + 10 min and an unconfirmed order past it already reads `expired` |
 
-Unconfirmed manual orders flip to `expired` after 10 minutes (cron every minute); confirmed ones never expire.
+Unconfirmed manual orders flip to `expired` after 10 minutes (cron every minute); confirmed ones never expire. `payment_mode` only decides `/topup/config` and `checkout-manual`: `checkout-custom`, `/topup/estimate` and the LinkQu webhook behave the same in both modes, and orders already running finish after a switch.
 
 ### Contact (public, no login needed)
 
@@ -193,11 +194,13 @@ Same rules on web and the admin app. An inactive user or a deleted admin gets `4
 | Method | Path | What it does |
 |---|---|---|
 | `GET` | `/admin/manual-orders` | `?tab=awaiting_confirmation\|awaiting_payment\|expired\|paid\|rejected&mine=false&limit=20&offset=0` → `{ items, total, limit, offset, counts }`. `awaiting_confirmation` oldest confirmation first, other tabs newest first; `expired` only < 24 h; `mine=true` = handled by the caller (counts too) |
-| `GET` | `/admin/manual-orders/:id` | One order; `404` for LinkQu transactions and cancelled orders |
+| `GET` | `/admin/manual-orders/:id` | One order (items here and in the list carry `manual_payment`); `404` for LinkQu transactions and cancelled orders |
 | `POST` | `/admin/manual-orders/:id/approve` | Sends `coin_amount` (coin_sends source `MANUAL_ORDER`), credits referral commission like a LinkQu payment, no platform revenue. Role `admin`: charged to `coin_limit`. One atomic claim, so two approves send once. `409 ORDER_ALREADY_HANDLED / ORDER_NOT_APPROVABLE / DUPLICATE_COIN_SEND`, `400 INSUFFICIENT_COIN_LIMIT`, `502 COIN_SEND_REJECTED` (order and limit restored) / `COIN_SEND_UNKNOWN` (stays paid + provider failed; check Riwayat Kirim Koin) |
 | `POST` | `/admin/manual-orders/:id/reject` | Body `{ reason? }` (≤ 200 chars, shown to the customer). `409 ORDER_ALREADY_HANDLED / ORDER_NOT_REJECTABLE` |
 
-Superadmin extras: `GET/PATCH /admin/settings` carry `manual_bank_accounts` (max 5 `{ bank_name, account_number (digits), account_holder }`, PATCH replaces the list); `GET /admin/transactions` and its export filter on `payment_method`, items carry `paymentMethod`, the export has a `Metode` column. `POST /auth/refresh` answers `401` for an inactive user.
+Superadmin extras: `GET/PATCH /admin/settings` carry `payment_mode` (`linkqu` default; `manual` needs an active method, else `400 NO_ACTIVE_MANUAL_METHOD`); `GET /admin/transactions` and its export filter on `payment_method` (`linkqu`, `manual_qris`, `manual_transfer`, `manual_ewallet`), items carry `paymentMethod`, the export has a `Metode` column.
+
+Manual payment methods (superadmin): `GET /admin/manual-payment-methods` (not deleted, active and inactive, by `sort_order` then `created_at`), `POST` `{ type: qris|bank|ewallet, name (≤ 50), account_number?, account_holder?, is_active?, sort_order? }`, `PATCH /:id` (all but `type`), `DELETE /:id` (soft delete), `POST /:id/image` (multipart `file`, PNG/JPEG/WebP, ≤ 2 MB, `qris` only) and `GET /:id/image` (preview). `bank`/`ewallet` need `account_number` (5–30 digits) and `account_holder` (≤ 100); `qris` has neither and can only be active with an image (`400 QRIS_IMAGE_REQUIRED`). At most 10 (`400 MANUAL_METHOD_LIMIT`). Deactivating or deleting the last active one in `manual` mode → `400 NO_ACTIVE_MANUAL_METHOD`. `POST /auth/refresh` answers `401` for an inactive user.
 
 ### Webhooks (Duitku calls these — you don't)
 
