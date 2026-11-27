@@ -1,36 +1,13 @@
-import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize,
-  IsArray,
   IsBoolean,
+  IsEnum,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
-  Matches,
-  MaxLength,
   Min,
-  ValidateIf,
-  ValidateNested,
 } from 'class-validator';
-
-export class ManualBankAccountDto {
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(50)
-  bank_name: string;
-
-  /** Digits only. */
-  @IsString()
-  @Matches(/^\d+$/, { message: 'account_number must contain digits only' })
-  @MaxLength(30)
-  account_number: string;
-
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(100)
-  account_holder: string;
-}
+import { PaymentMode } from '../../settings/entities/platform-settings.entity';
 
 export class UpdateSettingsDto {
   @IsOptional()
@@ -82,18 +59,8 @@ export class UpdateSettingsDto {
   @IsNotEmpty()
   admin_account_holder?: string;
 
+  /** Which checkout the top-up page offers. manual needs an active manual payment method. */
   @IsOptional()
-  @IsBoolean()
-  manual_qris_enabled?: boolean;
-
-  /** Bank accounts for manual transfer orders (max 5). Replaces the whole list; [] turns Transfer Bank off. */
-  // Not @IsOptional: that would let null through to the service.
-  @ValidateIf(
-    (dto: UpdateSettingsDto) => dto.manual_bank_accounts !== undefined,
-  )
-  @IsArray()
-  @ArrayMaxSize(5)
-  @ValidateNested({ each: true })
-  @Type(() => ManualBankAccountDto)
-  manual_bank_accounts?: ManualBankAccountDto[];
+  @IsEnum(PaymentMode)
+  payment_mode?: PaymentMode;
 }

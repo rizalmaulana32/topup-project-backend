@@ -97,7 +97,16 @@ describe('buildManualOrderMessage', () => {
     });
   });
 
-  it('labels manual_transfer as Transfer', () => {
+  it('uses the method name from the order snapshot', () => {
+    const message = buildManualOrderMessage({
+      ...ORDER,
+      paymentMethod: PaymentMethod.MANUAL_EWALLET,
+      methodName: 'DANA',
+    });
+    expect(message.notification?.body).toBe('Rp 50.137 · ID 1000007 · DANA');
+  });
+
+  it('labels manual_transfer as Transfer when there is no snapshot', () => {
     const message = buildManualOrderMessage({
       ...ORDER,
       grossAmount: '1250499.00',

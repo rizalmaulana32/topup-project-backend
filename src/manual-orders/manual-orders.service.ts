@@ -77,6 +77,7 @@ export function toManualOrder(
     handled_by: t.handler ? { id: t.handler.id, name: t.handler.name } : null,
     handled_at: t.handledAt,
     reject_reason: t.rejectReason,
+    manual_payment: t.manualPaymentSnapshot,
     can_approve: handleable,
     can_reject: handleable,
   };

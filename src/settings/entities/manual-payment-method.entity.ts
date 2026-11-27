@@ -1,0 +1,70 @@
+import {
+  Column,
+  CreateDateColumn,
+  DeleteDateColumn,
+  Entity,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+} from 'typeorm';
+
+export enum ManualMethodType {
+  QRIS = 'qris',
+  BANK = 'bank',
+  EWALLET = 'ewallet',
+}
+
+/**
+ * A way to pay a manual order, managed by the superadmin. Soft-deleted so an
+ * old order's status page can still show it (and its QRIS image).
+ */
+@Entity('manual_payment_methods')
+export class ManualPaymentMethod {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({ type: 'enum', enum: ManualMethodType })
+  type: ManualMethodType;
+
+  @Column({ type: 'varchar', length: 50 })
+  name: string;
+
+  /** Digits; null for qris. */
+  @Column({
+    name: 'account_number',
+    type: 'varchar',
+    length: 30,
+    nullable: true,
+  })
+  accountNumber: string | null;
+
+  @Column({
+    name: 'account_holder',
+    type: 'varchar',
+    length: 100,
+    nullable: true,
+  })
+  accountHolder: string | null;
+
+  /** QRIS only. select: false keeps the blob out of every listing. */
+  @Column({ type: 'bytea', nullable: true, select: false })
+  image: Buffer | null;
+
+  /** Non-null iff an image is uploaded (from magic bytes, never the client's header). */
+  @Column({ name: 'image_mime_type', type: 'varchar', nullable: true })
+  imageMimeType: string | null;
+
+  @Column({ name: 'is_active', type: 'boolean', default: false })
+  isActive: boolean;
+
+  @Column({ name: 'sort_order', type: 'int', default: 0 })
+  sortOrder: number;
+
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  createdAt: Date;
+
+  @UpdateDateColumn({ name: 'updated_at', type: 'timestamptz' })
+  updatedAt: Date;
+
+  @DeleteDateColumn({ name: 'deleted_at', type: 'timestamptz' })
+  deletedAt: Date | null;
+}

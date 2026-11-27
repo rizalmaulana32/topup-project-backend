@@ -1,0 +1,292 @@
+import {
+  BadRequestException,
+  HttpStatus,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+import { codedError } from '../common/coded-error.util';
+import {
+  ManualPaymentSnapshot,
+  PaymentMethod,
+} from '../transactions/entities/transaction.entity';
+import type { ManualPaymentMethod as ManualPaymentMethodValue } from '../transactions/entities/transaction.entity';
+import {
+  ManualMethodType,
+  ManualPaymentMethod,
+} from './entities/manual-payment-method.entity';
+import { PaymentMode } from './entities/platform-settings.entity';
+import { detectImageMimeType, SettingsService } from './settings.service';
+
+export const MAX_MANUAL_METHODS = 10;
+
+/** transactions.payment_method of an order paid with a method of this type. */
+export const PAYMENT_METHOD_OF: Record<
+  ManualMethodType,
+  ManualPaymentMethodValue
+> = {
+  [ManualMethodType.QRIS]: PaymentMethod.MANUAL_QRIS,
+  [ManualMethodType.BANK]: PaymentMethod.MANUAL_TRANSFER,
+  [ManualMethodType.EWALLET]: PaymentMethod.MANUAL_EWALLET,
+};
+
+/** Public URL (works for inactive and deleted methods too); ?v= busts caches when the image changes. */
+export const manualMethodImageUrl = (m: ManualPaymentMethod) =>
+  m.imageMimeType
+    ? `/api/v1/topup/manual-payment-methods/${m.id}/image?v=${m.updatedAt.getTime()}`
+    : null;
+
+export const toPublicManualMethod = (m: ManualPaymentMethod) => ({
+  id: m.id,
+  type: m.type,
+  name: m.name,
+  account_number: m.accountNumber,
+  account_holder: m.accountHolder,
+  image_url: manualMethodImageUrl(m),
+});
+
+export const toManualMethodResponse = (m: ManualPaymentMethod) => ({
+  id: m.id,
+  type: m.type,
+  name: m.name,
+  account_number: m.accountNumber,
+  account_holder: m.accountHolder,
+  has_image: m.imageMimeType !== null,
+  image_url: manualMethodImageUrl(m),
+  is_active: m.isActive,
+  sort_order: m.sortOrder,
+  created_at: m.createdAt,
+  updated_at: m.updatedAt,
+});
+
+export const manualPaymentSnapshot = (
+  m: ManualPaymentMethod,
+): ManualPaymentSnapshot => ({
+  method_id: m.id,
+  type: m.type,
+  name: m.name,
+  account_number: m.accountNumber,
+  account_holder: m.accountHolder,
+  image_url: manualMethodImageUrl(m),
+});
+
+const noActiveMethod = () =>
+  codedError(
+    HttpStatus.BAD_REQUEST,
+    'NO_ACTIVE_MANUAL_METHOD',
+    'payment_mode manual needs at least one active manual payment method',
+  );
+
+export interface ManualMethodChanges {
+  name?: string;
+  account_number?: string | null;
+  account_holder?: string | null;
+  is_active?: boolean;
+  sort_order?: number;
+}
+
+/**
+ * Manual payment methods (superadmin CRUD) and payment_mode. Every change
+ * that can break "manual mode has an active method" runs under a row lock
+ * on platform_settings, so two concurrent changes can't both pass the check.
+ */
+@Injectable()
+export class ManualPaymentMethodsService {
+  constructor(
+    @InjectRepository(ManualPaymentMethod)
+    private readonly repository: Repository<ManualPaymentMethod>,
+    private readonly dataSource: DataSource,
+    private readonly settingsService: SettingsService,
+  ) {}
+
+  /** Not deleted, active and inactive, in display order. */
+  list(): Promise<ManualPaymentMethod[]> {
+    return this.repository.find({
+      order: { sortOrder: 'ASC', createdAt: 'ASC' },
+    });
+  }
+
+  findActive(): Promise<ManualPaymentMethod[]> {
+    return this.repository.find({
+      where: { isActive: true },
+      order: { sortOrder: 'ASC', createdAt: 'ASC' },
+    });
+  }
+
+  /** null when missing, deleted or inactive. */
+  findActiveById(id: string): Promise<ManualPaymentMethod | null> {
+    return this.repository.findOneBy({ id, isActive: true });
+  }
+
+  async create(
+    params: ManualMethodChanges & { type: ManualMethodType },
+  ): Promise<ManualPaymentMethod> {
+    return this.locked(async (manager) => {
+      const repo = manager.getRepository(ManualPaymentMethod);
+      if ((await repo.count()) >= MAX_MANUAL_METHODS) {
+        throw codedError(
+          HttpStatus.BAD_REQUEST,
+          'MANUAL_METHOD_LIMIT',
+          `At most ${MAX_MANUAL_METHODS} manual payment methods`,
+        );
+      }
+      const method = repo.create({
+        type: params.type,
+        name: params.name,
+        accountNumber: params.account_number ?? null,
+        accountHolder: params.account_holder ?? null,
+        isActive: params.is_active ?? false,
+        sortOrder: params.sort_order ?? 0,
+        imageMimeType: null,
+      });
+      assertValid(method);
+      return repo.save(method);
+    });
+  }
+
+  async update(
+    id: string,
+    changes: ManualMethodChanges,
+  ): Promise<ManualPaymentMethod> {
+    return this.locked(async (manager) => {
+      const repo = manager.getRepository(ManualPaymentMethod);
+      const method = await this.findOrFail(id, repo);
+      const wasActive = method.isActive;
+      if (changes.name !== undefined) method.name = changes.name;
+      if (changes.account_number !== undefined) {
+        method.accountNumber = changes.account_number;
+      }
+      if (changes.account_holder !== undefined) {
+        method.accountHolder = changes.account_holder;
+      }
+      if (changes.is_active !== undefined) method.isActive = changes.is_active;
+      if (changes.sort_order !== undefined)
+        method.sortOrder = changes.sort_order;
+      assertValid(method);
+      if (wasActive && !method.isActive) {
+        await this.assertAnotherActive(manager, id);
+      }
+      return repo.save(method);
+    });
+  }
+
+  async remove(id: string): Promise<void> {
+    await this.locked(async (manager) => {
+      const repo = manager.getRepository(ManualPaymentMethod);
+      const method = await this.findOrFail(id, repo);
+      if (method.isActive) await this.assertAnotherActive(manager, id);
+      await repo.softDelete(id);
+    });
+  }
+
+  async setImage(id: string, image: Buffer): Promise<ManualPaymentMethod> {
+    const method = await this.findOrFail(id, this.repository);
+    if (method.type !== ManualMethodType.QRIS) {
+      throw new BadRequestException('Only a qris method has an image');
+    }
+    const mimeType = detectImageMimeType(image);
+    if (!mimeType) {
+      throw new BadRequestException('QRIS image must be PNG, JPEG or WebP');
+    }
+    await this.repository.update(id, { image, imageMimeType: mimeType });
+    return this.findOrFail(id, this.repository);
+  }
+
+  /** The image, or null when there is none. withDeleted: the public URL keeps serving old orders. */
+  async getImage(
+    id: string,
+    withDeleted: boolean,
+  ): Promise<{ image: Buffer; mimeType: string } | null> {
+    const query = this.repository
+      .createQueryBuilder('m')
+      .addSelect('m.image')
+      .where('m.id = :id', { id });
+    if (withDeleted) query.withDeleted();
+    const row = await query.getOne();
+    if (!row?.image || !row.imageMimeType) return null;
+    return { image: row.image, mimeType: row.imageMimeType };
+  }
+
+  async setPaymentMode(mode: PaymentMode): Promise<void> {
+    await this.locked(async (manager) => {
+      if (
+        mode === PaymentMode.MANUAL &&
+        (await manager.getRepository(ManualPaymentMethod).count({
+          where: { isActive: true },
+        })) === 0
+      ) {
+        throw noActiveMethod();
+      }
+      await manager.query(
+        `UPDATE platform_settings SET payment_mode = $1, updated_at = now() WHERE id = 1`,
+        [mode],
+      );
+    });
+  }
+
+  private async locked<T>(
+    work: (manager: EntityManager) => Promise<T>,
+  ): Promise<T> {
+    await this.settingsService.get(); // the row to lock must exist
+    return this.dataSource.transaction(async (manager) => {
+      await manager.query(
+        'SELECT 1 FROM platform_settings WHERE id = 1 FOR UPDATE',
+      );
+      return work(manager);
+    });
+  }
+
+  /** Taking id's active method away must leave one when payment_mode is manual. */
+  private async assertAnotherActive(manager: EntityManager, id: string) {
+    const [{ payment_mode }] = await manager.query<
+      { payment_mode: PaymentMode }[]
+    >('SELECT payment_mode FROM platform_settings WHERE id = 1');
+    if (payment_mode !== PaymentMode.MANUAL) return;
+    const others = await manager
+      .getRepository(ManualPaymentMethod)
+      .createQueryBuilder('m')
+      .where('m.is_active AND m.id <> :id', { id })
+      .getCount();
+    if (others === 0) throw noActiveMethod();
+  }
+
+  private async findOrFail(
+    id: string,
+    repo: Repository<ManualPaymentMethod>,
+  ): Promise<ManualPaymentMethod> {
+    const method = await repo.findOneBy({ id });
+    if (!method) {
+      throw new NotFoundException(`Manual payment method ${id} not found`);
+    }
+    return method;
+  }
+}
+
+function assertValid(m: ManualPaymentMethod) {
+  if (m.type === ManualMethodType.QRIS) {
+    if (m.accountNumber !== null || m.accountHolder !== null) {
+      throw new BadRequestException(
+        'A qris method has no account_number or account_holder',
+      );
+    }
+    if (m.isActive && !m.imageMimeType) {
+      throw codedError(
+        HttpStatus.BAD_REQUEST,
+        'QRIS_IMAGE_REQUIRED',
+        'Upload the QRIS image before activating this method',
+      );
+    }
+    return;
+  }
+  if (!m.accountNumber || !/^\d{5,30}$/.test(m.accountNumber)) {
+    throw new BadRequestException(
+      `A ${m.type} method needs account_number (5-30 digits)`,
+    );
+  }
+  if (!m.accountHolder?.trim() || m.accountHolder.length > 100) {
+    throw new BadRequestException(
+      `A ${m.type} method needs account_holder (max 100 characters)`,
+    );
+  }
+}

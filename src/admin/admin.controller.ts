@@ -11,6 +11,7 @@ import {
   Logger,
   NotFoundException,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -61,6 +62,10 @@ import type {
   CheckIdResult,
   ProviderTopUpPort,
 } from '../provider/provider-top-up.port';
+import {
+  ManualPaymentMethodsService,
+  toManualMethodResponse,
+} from '../settings/manual-payment-methods.service';
 import { SettingsService } from '../settings/settings.service';
 import { TopupService } from '../topup/topup.service';
 import { PaymentStatus } from '../transactions/entities/transaction.entity';
@@ -93,6 +98,10 @@ import { SetTieredCommissionDto } from './dto/set-tiered-commission.dto';
 import { UpdateCommissionRateDto } from './dto/update-commission-rate.dto';
 import { UpdateBonusTierDto } from './dto/update-bonus-tier.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
+import {
+  CreateManualPaymentMethodDto,
+  UpdateManualPaymentMethodDto,
+} from './dto/manual-payment-method.dto';
 
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -116,6 +125,7 @@ export class AdminController {
     private readonly bonusTiersService: BonusTiersService,
     private readonly coinSendGuard: CoinSendGuard,
     private readonly coinSendDetailService: CoinSendDetailService,
+    private readonly manualPaymentMethods: ManualPaymentMethodsService,
   ) {}
 
   @Get('affiliates')
@@ -467,9 +477,7 @@ export class AdminController {
         admin_bank_name: settings.adminBankName,
         admin_account_number: settings.adminAccountNumber,
         admin_account_holder: settings.adminAccountHolder,
-        manual_qris_enabled: settings.manualQrisEnabled,
-        has_manual_qris: settings.manualQrisMimeType !== null,
-        manual_bank_accounts: settings.manualBankAccounts,
+        payment_mode: settings.paymentMode,
       },
     };
   }
@@ -477,9 +485,13 @@ export class AdminController {
   @Patch('settings')
   @ApiOperation({
     summary:
-      'Update global commission rate / minimum withdrawal amount / admin payout bank details',
+      'Update global commission rate / minimum withdrawal amount / admin payout bank details / payment_mode (linkqu|manual: which checkout the top-up page offers; checkout-custom itself ignores it). payment_mode manual without an active manual payment method -> 400 NO_ACTIVE_MANUAL_METHOD.',
   })
   async updateSettings(@Body() dto: UpdateSettingsDto) {
+    // First, so a 400 NO_ACTIVE_MANUAL_METHOD leaves the other fields alone too.
+    if (dto.payment_mode !== undefined) {
+      await this.manualPaymentMethods.setPaymentMode(dto.payment_mode);
+    }
     const settings = await this.settingsService.update({
       globalCommissionRate: dto.global_commission_rate,
       minimumWithdrawalAmount: dto.minimum_withdrawal_amount,
@@ -491,8 +503,6 @@ export class AdminController {
       adminBankName: dto.admin_bank_name,
       adminAccountNumber: dto.admin_account_number,
       adminAccountHolder: dto.admin_account_holder,
-      manualQrisEnabled: dto.manual_qris_enabled,
-      manualBankAccounts: dto.manual_bank_accounts,
     });
     return {
       success: true,
@@ -507,31 +517,74 @@ export class AdminController {
         admin_bank_name: settings.adminBankName,
         admin_account_number: settings.adminAccountNumber,
         admin_account_holder: settings.adminAccountHolder,
-        manual_qris_enabled: settings.manualQrisEnabled,
-        has_manual_qris: settings.manualQrisMimeType !== null,
-        manual_bank_accounts: settings.manualBankAccounts,
+        payment_mode: settings.paymentMode,
       },
     };
   }
 
-  @Get('settings/manual-qris')
+  @Get('manual-payment-methods')
   @ApiOperation({
     summary:
-      'Preview the uploaded manual QRIS image (served even while manual_qris_enabled is off). 404 if none uploaded.',
+      'Manual payment methods (qris/bank/ewallet), active and inactive, not deleted, by sort_order then created_at',
   })
-  @Header('X-Content-Type-Options', 'nosniff')
-  async getManualQris(): Promise<StreamableFile> {
-    const qris = await this.settingsService.getManualQris();
-    if (!qris) {
-      throw new NotFoundException('No manual QRIS uploaded');
-    }
-    return new StreamableFile(qris.image, { type: qris.mimeType });
+  async listManualPaymentMethods() {
+    const methods = await this.manualPaymentMethods.list();
+    return { success: true, data: methods.map(toManualMethodResponse) };
   }
 
-  @Post('settings/manual-qris')
+  @Post('manual-payment-methods')
   @ApiOperation({
     summary:
-      'Upload/replace the manual QRIS image (multipart field `file`, PNG/JPEG/WebP, max 2MB). Show/hide it with PATCH /admin/settings { manual_qris_enabled }.',
+      'Add a manual payment method (max 10). bank/ewallet: account_number (5-30 digits) and account_holder required. qris: no account fields; is_active true only after its image is uploaded (400 QRIS_IMAGE_REQUIRED). 400 MANUAL_METHOD_LIMIT.',
+  })
+  async createManualPaymentMethod(@Body() dto: CreateManualPaymentMethodDto) {
+    const method = await this.manualPaymentMethods.create(dto);
+    return { success: true, data: toManualMethodResponse(method) };
+  }
+
+  @Patch('manual-payment-methods/:id')
+  @ApiOperation({
+    summary:
+      'Edit a manual payment method (type cannot change). Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
+  })
+  async updateManualPaymentMethod(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateManualPaymentMethodDto,
+  ) {
+    const method = await this.manualPaymentMethods.update(id, dto);
+    return { success: true, data: toManualMethodResponse(method) };
+  }
+
+  @Delete('manual-payment-methods/:id')
+  @ApiOperation({
+    summary:
+      'Soft-delete a manual payment method: gone from lists and checkout, but old orders keep its snapshot and the public image URL keeps working. Deleting the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
+  })
+  async deleteManualPaymentMethod(@Param('id', ParseUUIDPipe) id: string) {
+    await this.manualPaymentMethods.remove(id);
+    return { success: true };
+  }
+
+  @Get('manual-payment-methods/:id/image')
+  @ApiOperation({
+    summary:
+      "Preview a method's QRIS image (also while inactive). 404 if none uploaded.",
+  })
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getManualPaymentMethodImage(
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<StreamableFile> {
+    const found = await this.manualPaymentMethods.getImage(id, false);
+    if (!found) {
+      throw new NotFoundException('No image uploaded for this method');
+    }
+    return new StreamableFile(found.image, { type: found.mimeType });
+  }
+
+  @Post('manual-payment-methods/:id/image')
+  @ApiOperation({
+    summary:
+      'Upload/replace the QRIS image of a qris method (multipart field `file`, PNG/JPEG/WebP, max 2MB). Other types -> 400.',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
@@ -544,34 +597,15 @@ export class AdminController {
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024 } }),
   )
-  async uploadManualQris(@UploadedFile() file?: { buffer: Buffer }) {
+  async uploadManualPaymentMethodImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file?: { buffer: Buffer },
+  ) {
     if (!file) {
       throw new BadRequestException('file is required');
     }
-    const settings = await this.settingsService.setManualQris(file.buffer);
-    return {
-      success: true,
-      data: {
-        manual_qris_enabled: settings.manualQrisEnabled,
-        has_manual_qris: settings.manualQrisMimeType !== null,
-      },
-    };
-  }
-
-  @Delete('settings/manual-qris')
-  @ApiOperation({
-    summary:
-      'Remove the manual QRIS image (also sets manual_qris_enabled to false)',
-  })
-  async deleteManualQris() {
-    const settings = await this.settingsService.clearManualQris();
-    return {
-      success: true,
-      data: {
-        manual_qris_enabled: settings.manualQrisEnabled,
-        has_manual_qris: settings.manualQrisMimeType !== null,
-      },
-    };
+    const method = await this.manualPaymentMethods.setImage(id, file.buffer);
+    return { success: true, data: toManualMethodResponse(method) };
   }
 
   @Get('bonus-tiers')
@@ -852,7 +886,7 @@ export class AdminController {
   @Get('transactions')
   @ApiOperation({
     summary:
-      'Monitor transactions. payment_method=linkqu|manual_qris|manual_transfer filters by how it was paid; each item carries paymentMethod.',
+      'Monitor transactions. payment_method=linkqu|manual_qris|manual_transfer|manual_ewallet filters by how it was paid; each item carries paymentMethod.',
   })
   async listTransactions(@Query() query: ListTransactionsDto) {
     const result = await this.transactionsService.findAll({

@@ -25,11 +25,15 @@ export interface ManualOrderNotice {
   grossAmount: string;
   targetUserId: string;
   paymentMethod: ManualPaymentMethod;
+  /** manual_payment.name; null only for orders from before payment methods had names. */
+  methodName?: string | null;
 }
 
+/** Fallback when the order has no manual_payment snapshot. */
 const METHOD_LABEL: Record<ManualPaymentMethod, string> = {
   [PaymentMethod.MANUAL_QRIS]: 'QRIS',
   [PaymentMethod.MANUAL_TRANSFER]: 'Transfer',
+  [PaymentMethod.MANUAL_EWALLET]: 'E-Wallet',
 };
 
 /** FCM says the app was uninstalled / the token is garbage - drop it. */
@@ -82,7 +86,7 @@ export function buildManualOrderMessage(
   return {
     notification: {
       title: 'Pembayaran manual perlu dicek',
-      body: `Rp ${total} · ID ${order.targetUserId} · ${METHOD_LABEL[order.paymentMethod]}`,
+      body: `Rp ${total} · ID ${order.targetUserId} · ${order.methodName ?? METHOD_LABEL[order.paymentMethod]}`,
     },
     data: { type: 'manual_order_confirmed', transaction_id: order.id },
     android: {

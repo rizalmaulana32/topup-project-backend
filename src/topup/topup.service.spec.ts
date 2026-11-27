@@ -10,6 +10,8 @@ import { BonusTiersService } from '../bonus-tiers/bonus-tiers.service';
 import { SuperAffiliatesService } from '../super-affiliates/super-affiliates.service';
 import { PlatformService } from '../platform/platform.service';
 import { SettingsService } from '../settings/settings.service';
+import { ManualPaymentMethodsService } from '../settings/manual-payment-methods.service';
+import { PaymentMode } from '../settings/entities/platform-settings.entity';
 import { TransactionsService } from '../transactions/transactions.service';
 import { LinkQuService } from '../linkqu/linkqu.service';
 import { TopupService } from './topup.service';
@@ -60,6 +62,7 @@ describe('TopupService', () => {
   let bonusTiersService: jest.Mocked<Pick<BonusTiersService, 'findAll'>>;
   let creditSuperAffiliateMock: jest.Mock;
   let hasRecentSendMock: jest.Mock;
+  let findActiveMethodsMock: jest.Mock;
   let service: TopupService;
 
   const product = {
@@ -153,6 +156,9 @@ describe('TopupService', () => {
         creditCommissionForTransaction: creditSuperAffiliateMock,
       } as unknown as SuperAffiliatesService,
       { hasRecentSend: hasRecentSendMock } as unknown as CoinSendGuard,
+      {
+        findActive: (findActiveMethodsMock = jest.fn().mockResolvedValue([])),
+      } as unknown as ManualPaymentMethodsService,
     );
   });
 
@@ -317,68 +323,69 @@ describe('TopupService', () => {
   });
 
   describe('getPublicConfig', () => {
-    it('reports the extra-coin toggle from settings, its rate and the minimum amount', async () => {
+    it('reports the extra-coin toggle, its rate, the minimum amount and no manual methods in linkqu mode', async () => {
       settingsService.get.mockResolvedValue({
         customAmountExtraCoinEnabled: true,
-        manualQrisEnabled: false,
-        manualQrisMimeType: null,
-        manualBankAccounts: [],
+        paymentMode: PaymentMode.LINKQU,
       } as any);
 
       await expect(service.getPublicConfig()).resolves.toEqual({
         extra_coin_enabled: true,
         extra_coin_percent: 0.7,
         min_custom_amount: 10000,
-        manual_qris_enabled: false,
-        manual_qris_url: null,
-        manual_transfer_enabled: false,
-        manual_bank_accounts: [],
+        payment_mode: 'linkqu',
+        manual_payment_methods: [],
         manual_order_expiry_minutes: 10,
       });
+      expect(findActiveMethodsMock).not.toHaveBeenCalled();
     });
 
-    it('offers manual transfer exactly when bank accounts are set', async () => {
-      const accounts = [
+    it('lists the active methods in manual mode, with an image URL for QRIS', async () => {
+      settingsService.get.mockResolvedValue({
+        paymentMode: PaymentMode.MANUAL,
+      } as any);
+      findActiveMethodsMock.mockResolvedValue([
         {
-          bank_name: 'BCA',
-          account_number: '1234567890',
-          account_holder: 'PT Contoh',
+          id: 'q1',
+          type: 'qris',
+          name: 'QRIS',
+          accountNumber: null,
+          accountHolder: null,
+          imageMimeType: 'image/png',
+          updatedAt: new Date(1700000000000),
         },
-      ];
-      settingsService.get.mockResolvedValue({
-        manualQrisEnabled: false,
-        manualQrisMimeType: null,
-        manualBankAccounts: accounts,
-      } as any);
+        {
+          id: 'e1',
+          type: 'ewallet',
+          name: 'DANA',
+          accountNumber: '081234567890',
+          accountHolder: 'YAY',
+          imageMimeType: null,
+          updatedAt: new Date(),
+        },
+      ]);
 
       await expect(service.getPublicConfig()).resolves.toMatchObject({
-        manual_transfer_enabled: true,
-        manual_bank_accounts: accounts,
-      });
-    });
-
-    it('exposes the manual QRIS only when enabled AND uploaded', async () => {
-      const updatedAt = new Date(1700000000000);
-      settingsService.get.mockResolvedValue({
-        manualQrisEnabled: true,
-        manualQrisMimeType: 'image/png',
-        manualBankAccounts: [],
-        updatedAt,
-      } as any);
-      await expect(service.getPublicConfig()).resolves.toMatchObject({
-        manual_qris_enabled: true,
-        manual_qris_url: '/api/v1/topup/manual-qris?v=1700000000000',
-      });
-
-      settingsService.get.mockResolvedValue({
-        manualQrisEnabled: true,
-        manualQrisMimeType: null,
-        manualBankAccounts: [],
-        updatedAt,
-      } as any);
-      await expect(service.getPublicConfig()).resolves.toMatchObject({
-        manual_qris_enabled: false,
-        manual_qris_url: null,
+        payment_mode: 'manual',
+        manual_payment_methods: [
+          {
+            id: 'q1',
+            type: 'qris',
+            name: 'QRIS',
+            account_number: null,
+            account_holder: null,
+            image_url:
+              '/api/v1/topup/manual-payment-methods/q1/image?v=1700000000000',
+          },
+          {
+            id: 'e1',
+            type: 'ewallet',
+            name: 'DANA',
+            account_number: '081234567890',
+            account_holder: 'YAY',
+            image_url: null,
+          },
+        ],
       });
     });
   });

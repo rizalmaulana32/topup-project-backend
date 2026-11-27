@@ -16,7 +16,11 @@ import { AffiliatesService } from '../affiliates/affiliates.service';
 import { BonusTiersService } from '../bonus-tiers/bonus-tiers.service';
 import { PlatformService } from '../platform/platform.service';
 import { SettingsService } from '../settings/settings.service';
-import type { PlatformSettings } from '../settings/entities/platform-settings.entity';
+import { PaymentMode } from '../settings/entities/platform-settings.entity';
+import {
+  ManualPaymentMethodsService,
+  toPublicManualMethod,
+} from '../settings/manual-payment-methods.service';
 import { SuperAffiliatesService } from '../super-affiliates/super-affiliates.service';
 import { TransactionsService } from '../transactions/transactions.service';
 import { invoiceExpiresAt, LinkQuService } from '../linkqu/linkqu.service';
@@ -54,6 +58,7 @@ export class TopupService {
     private readonly bonusTiersService: BonusTiersService,
     private readonly superAffiliatesService: SuperAffiliatesService,
     private readonly coinSendGuard: CoinSendGuard,
+    private readonly manualPaymentMethods: ManualPaymentMethodsService,
   ) {}
 
   /**
@@ -106,6 +111,7 @@ export class TopupService {
       customer_confirmed_at: transaction.customerConfirmedAt,
       unique_code: transaction.uniqueCode,
       reject_reason: transaction.rejectReason,
+      manual_payment: transaction.manualPaymentSnapshot,
     };
   }
 
@@ -130,29 +136,15 @@ export class TopupService {
       extra_coin_enabled: settings.customAmountExtraCoinEnabled,
       extra_coin_percent: CUSTOM_AMOUNT_EXTRA_COIN_PER_MILLE / 10,
       min_custom_amount: MIN_CUSTOM_AMOUNT_RUPIAH,
-      manual_qris_enabled: this.isManualQrisShown(settings),
-      // ?v= busts browser caches when the image is replaced.
-      manual_qris_url: this.isManualQrisShown(settings)
-        ? `/api/v1/topup/manual-qris?v=${settings.updatedAt.getTime()}`
-        : null,
-      manual_transfer_enabled: settings.manualBankAccounts.length > 0,
-      manual_bank_accounts: settings.manualBankAccounts,
+      payment_mode: settings.paymentMode,
+      manual_payment_methods:
+        settings.paymentMode === PaymentMode.MANUAL
+          ? (await this.manualPaymentMethods.findActive()).map(
+              toPublicManualMethod,
+            )
+          : [],
       manual_order_expiry_minutes: MANUAL_ORDER_EXPIRY_MINUTES,
     };
-  }
-
-  /** Also decides whether checkout-manual accepts manual_qris. */
-  isManualQrisShown(settings: PlatformSettings): boolean {
-    return settings.manualQrisEnabled && settings.manualQrisMimeType !== null;
-  }
-
-  /** The manual QRIS image, or null when hidden or not uploaded. */
-  async getPublicManualQris() {
-    const settings = await this.settingsService.get();
-    if (!this.isManualQrisShown(settings)) {
-      return null;
-    }
-    return this.settingsService.getManualQris();
   }
 
   /**

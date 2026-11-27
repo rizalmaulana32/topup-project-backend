@@ -1,10 +1,8 @@
 import { Column, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
 
-/** Stored and served exactly in this shape (GET /topup/config, /admin/settings). */
-export interface ManualBankAccount {
-  bank_name: string;
-  account_number: string;
-  account_holder: string;
+export enum PaymentMode {
+  LINKQU = 'linkqu',
+  MANUAL = 'manual',
 }
 
 /**
@@ -152,33 +150,16 @@ export class PlatformSettings {
   adminAccountHolder: string | null;
 
   /**
-   * Static QRIS image shown on the top-up page as a manual payment option.
-   * select: false so the blob isn't loaded on every settings read; fetch it
-   * via SettingsService.getManualQris. mimeType is non-null iff an image is
-   * uploaded (derived from magic bytes, never the client's header).
+   * Which checkout the top-up page offers (only one at a time). Only decides
+   * checkout-manual and /topup/config; checkout-custom (LinkQu) ignores it.
    */
   @Column({
-    name: 'manual_qris_image',
-    type: 'bytea',
-    nullable: true,
-    select: false,
+    name: 'payment_mode',
+    type: 'enum',
+    enum: PaymentMode,
+    default: PaymentMode.LINKQU,
   })
-  manualQrisImage: Buffer | null;
-
-  @Column({ name: 'manual_qris_mime_type', type: 'varchar', nullable: true })
-  manualQrisMimeType: string | null;
-
-  /** Whether the manual QRIS is shown publicly (GET /topup/config, /topup/manual-qris). */
-  @Column({ name: 'manual_qris_enabled', type: 'boolean', default: false })
-  manualQrisEnabled: boolean;
-
-  /** Bank accounts for manual transfer orders (max 5); Transfer Bank is offered iff non-empty. */
-  @Column({
-    name: 'manual_bank_accounts',
-    type: 'jsonb',
-    default: () => "'[]'",
-  })
-  manualBankAccounts: ManualBankAccount[];
+  paymentMode: PaymentMode;
 
   @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;

@@ -47,26 +47,31 @@ describe('manualOrderPricing', () => {
 });
 
 describe('pickUniqueCode', () => {
-  it('takes the first free code when random is 0', () => {
-    expect(pickUniqueCode([1, 2], () => 0)).toBe(3);
+  it('starts at 1 when there is no previous order', () => {
+    expect(pickUniqueCode([], null)).toBe(1);
   });
 
-  it('returns null when all 500 codes are taken', () => {
-    const all = Array.from({ length: 500 }, (_, i) => i + 1);
-    expect(pickUniqueCode(all)).toBeNull();
+  it('continues after the newest order: 1, 2, 3', () => {
+    expect(pickUniqueCode([], 1)).toBe(2);
+    expect(pickUniqueCode([], 2)).toBe(3);
   });
 
-  it('never returns a taken code and stays within 1..500', () => {
-    for (let i = 0; i < 200; i += 1) {
-      const code = pickUniqueCode([5]);
-      expect(code).not.toBe(5);
-      expect(code).toBeGreaterThanOrEqual(1);
-      expect(code).toBeLessThanOrEqual(500);
-    }
+  it('wraps from 100 back to 1', () => {
+    expect(pickUniqueCode([], 100)).toBe(1);
   });
 
-  it('can return the last code', () => {
-    expect(pickUniqueCode([], () => 0.9999999)).toBe(500);
+  it('skips taken codes, wrapping if needed', () => {
+    expect(pickUniqueCode([4, 5], 3)).toBe(6);
+    expect(pickUniqueCode([100, 1, 2], 99)).toBe(3);
+  });
+
+  it('returns null when all 100 codes are taken', () => {
+    const all = Array.from({ length: 100 }, (_, i) => i + 1);
+    expect(pickUniqueCode(all, 42)).toBeNull();
+  });
+
+  it('stays within 1..100 after an old 1-500 code', () => {
+    expect(pickUniqueCode([], 350)).toBe(51);
   });
 });
 

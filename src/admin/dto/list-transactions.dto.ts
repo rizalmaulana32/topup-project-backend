@@ -32,7 +32,7 @@ export class ListTransactionsDto {
   @IsEnum(PaymentStatus)
   status?: PaymentStatus;
 
-  /** linkqu | manual_qris | manual_transfer. */
+  /** linkqu | manual_qris | manual_transfer | manual_ewallet. */
   @IsOptional()
   @IsEnum(PaymentMethod)
   payment_method?: PaymentMethod;

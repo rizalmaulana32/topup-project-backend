@@ -52,42 +52,6 @@ describe('SettingsService', () => {
   });
 
   describe('update', () => {
-    it('replaces the whole manual bank account list', async () => {
-      const current = {
-        id: 1,
-        manualBankAccounts: [
-          { bank_name: 'BRI', account_number: '1', account_holder: 'Old' },
-        ],
-      };
-      findOneMock.mockResolvedValue(current);
-      saveMock.mockImplementation((value: PlatformSettings) =>
-        Promise.resolve(value),
-      );
-      const accounts = [
-        { bank_name: 'BCA', account_number: '123', account_holder: 'PT A' },
-        { bank_name: 'BNI', account_number: '456', account_holder: 'PT B' },
-      ];
-
-      const result = await service.update({ manualBankAccounts: accounts });
-      expect(result.manualBankAccounts).toEqual(accounts);
-
-      const cleared = await service.update({ manualBankAccounts: [] });
-      expect(cleared.manualBankAccounts).toEqual([]);
-    });
-
-    it('leaves the bank account list alone when not given', async () => {
-      const accounts = [
-        { bank_name: 'BRI', account_number: '1', account_holder: 'Old' },
-      ];
-      findOneMock.mockResolvedValue({ id: 1, manualBankAccounts: accounts });
-      saveMock.mockImplementation((value: PlatformSettings) =>
-        Promise.resolve(value),
-      );
-
-      const result = await service.update({ globalCommissionRate: 5 });
-      expect(result.manualBankAccounts).toEqual(accounts);
-    });
-
     it('updates only the provided fields', async () => {
       const current = {
         id: 1,

@@ -22,14 +22,26 @@ export enum PaymentStatus {
 
 export enum PaymentMethod {
   LINKQU = 'linkqu',
-  /** Static QRIS image uploaded by the superadmin, checked by an admin. */
+  /** Manual orders, by the type of the chosen manual_payment_methods row; checked by an admin. */
   MANUAL_QRIS = 'manual_qris',
-  /** Bank transfer to platform_settings.manual_bank_accounts, checked by an admin. */
   MANUAL_TRANSFER = 'manual_transfer',
+  MANUAL_EWALLET = 'manual_ewallet',
 }
 
 export type ManualPaymentMethod =
-  PaymentMethod.MANUAL_QRIS | PaymentMethod.MANUAL_TRANSFER;
+  | PaymentMethod.MANUAL_QRIS
+  | PaymentMethod.MANUAL_TRANSFER
+  | PaymentMethod.MANUAL_EWALLET;
+
+/** The chosen manual method as it was at checkout; served as manual_payment. */
+export interface ManualPaymentSnapshot {
+  method_id: string;
+  type: 'qris' | 'bank' | 'ewallet';
+  name: string;
+  account_number: string | null;
+  account_holder: string | null;
+  image_url: string | null;
+}
 
 export enum ProviderStatus {
   PENDING = 'pending',
@@ -193,7 +205,7 @@ export class Transaction {
   })
   paymentMethod: PaymentMethod;
 
-  /** Manual orders only: 1-500, added to grossAmount and to coinAmount. */
+  /** Manual orders only: 1-100 in sequence, added to grossAmount and to coinAmount. */
   @Column({ name: 'unique_code', type: 'int', nullable: true })
   uniqueCode: number | null;
 
@@ -217,6 +229,14 @@ export class Transaction {
     nullable: true,
   })
   customerConfirmedAt: Date | null;
+
+  /** Manual orders: the manual_payment_methods row chosen at checkout (FK, never cascades). */
+  @Column({ name: 'manual_payment_method_id', type: 'uuid', nullable: true })
+  manualPaymentMethodId: string | null;
+
+  /** Manual orders: that method at checkout time, so later edits/deletes don't change the order. */
+  @Column({ name: 'manual_payment_snapshot', type: 'jsonb', nullable: true })
+  manualPaymentSnapshot: ManualPaymentSnapshot | null;
 
   /** Admin/superadmin who approved or rejected the manual order. */
   @Column({ name: 'handled_by', type: 'bigint', nullable: true })

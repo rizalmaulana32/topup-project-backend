@@ -5,6 +5,7 @@ import {
   Header,
   NotFoundException,
   Param,
+  ParseUUIDPipe,
   Post,
   Query,
   StreamableFile,
@@ -16,12 +17,16 @@ import { ClientIpThrottlerGuard } from '../common/client-ip-throttler.guard';
 import { CheckIdDto } from './dto/check-id.dto';
 import { CheckoutCustomAmountDto } from './dto/checkout-custom-amount.dto';
 import { EstimateCustomAmountDto } from './dto/estimate-custom-amount.dto';
+import { ManualPaymentMethodsService } from '../settings/manual-payment-methods.service';
 import { TopupService } from './topup.service';
 
 @ApiTags('topup')
 @Controller('topup')
 export class TopupController {
-  constructor(private readonly topupService: TopupService) {}
+  constructor(
+    private readonly topupService: TopupService,
+    private readonly manualPaymentMethods: ManualPaymentMethodsService,
+  ) {}
 
   @Get('affiliate-code/:code')
   @ApiOperation({
@@ -43,25 +48,27 @@ export class TopupController {
   @Get('config')
   @ApiOperation({
     summary:
-      'Public top-up page config (no auth): whether the 0.7% extra coin is currently on, its rate, and the minimum custom amount - for banners/validation before the customer types a nominal. Use /topup/estimate for actual coin numbers. Manual payment: manual_qris_enabled/manual_qris_url, manual_transfer_enabled (true iff manual_bank_accounts is non-empty), manual_bank_accounts, manual_order_expiry_minutes (10).',
+      'Public top-up page config (no auth): whether the 0.7% extra coin is currently on, its rate, and the minimum custom amount - for banners/validation before the customer types a nominal. Use /topup/estimate for actual coin numbers. payment_mode (linkqu|manual: which checkout to show), manual_payment_methods (active methods { id, type qris|bank|ewallet, name, account_number, account_holder, image_url } in display order; always [] in linkqu mode), manual_order_expiry_minutes (10).',
   })
   async getConfig() {
     const data = await this.topupService.getPublicConfig();
     return { success: true, data };
   }
 
-  @Get('manual-qris')
+  @Get('manual-payment-methods/:id/image')
   @ApiOperation({
     summary:
-      'Public manual QRIS image (no auth). 404 when hidden (manual_qris_enabled off) or not uploaded - use manual_qris_url from /topup/config.',
+      "Public QRIS image of a manual payment method (no auth) - use image_url from /topup/config or the order's manual_payment. Still served for inactive and deleted methods, so an old order's status page keeps it. 404 if none.",
   })
   @Header('X-Content-Type-Options', 'nosniff')
-  async getManualQris(): Promise<StreamableFile> {
-    const qris = await this.topupService.getPublicManualQris();
-    if (!qris) {
-      throw new NotFoundException('Manual QRIS is not available');
+  async getManualPaymentMethodImage(
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<StreamableFile> {
+    const found = await this.manualPaymentMethods.getImage(id, true);
+    if (!found) {
+      throw new NotFoundException('No image for this payment method');
     }
-    return new StreamableFile(qris.image, { type: qris.mimeType });
+    return new StreamableFile(found.image, { type: found.mimeType });
   }
 
   @Get('estimate')

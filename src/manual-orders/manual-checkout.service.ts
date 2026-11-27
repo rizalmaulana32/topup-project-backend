@@ -13,6 +13,12 @@ import { insertWithOrderId } from '../common/utils/id-generator.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PROVIDER_TOP_UP_PORT } from '../provider/provider-top-up.port';
 import type { ProviderTopUpPort } from '../provider/provider-top-up.port';
+import { PaymentMode } from '../settings/entities/platform-settings.entity';
+import {
+  ManualPaymentMethodsService,
+  manualPaymentSnapshot,
+  PAYMENT_METHOD_OF,
+} from '../settings/manual-payment-methods.service';
 import { SettingsService } from '../settings/settings.service';
 import { TopupService } from '../topup/topup.service';
 import {
@@ -58,19 +64,22 @@ export class ManualCheckoutService {
     private readonly bonusTiersService: BonusTiersService,
     private readonly topupService: TopupService,
     private readonly notificationsService: NotificationsService,
+    private readonly manualPaymentMethods: ManualPaymentMethodsService,
   ) {}
 
   async checkout(dto: CheckoutManualDto) {
     const settings = await this.settingsService.get();
-    const enabled =
-      dto.payment_method === PaymentMethod.MANUAL_QRIS
-        ? this.topupService.isManualQrisShown(settings)
-        : settings.manualBankAccounts.length > 0;
-    if (!enabled) {
+    const method =
+      settings.paymentMode === PaymentMode.MANUAL
+        ? await this.manualPaymentMethods.findActiveById(
+            dto.manual_payment_method_id,
+          )
+        : null;
+    if (!method) {
       throw codedError(
         HttpStatus.BAD_REQUEST,
         'MANUAL_METHOD_DISABLED',
-        `${dto.payment_method} is not enabled`,
+        `Manual payment method ${dto.manual_payment_method_id} is not available`,
       );
     }
 
@@ -125,7 +134,16 @@ export class ManualCheckoutService {
            AND t.gross_amount BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
         [dto.amount],
       );
-      const uniqueCode = pickUniqueCode(taken.map((row) => row.code));
+      // Global sequence: the newest manual order's code + 1 (§5.1, 2026-11-27).
+      const [last] = await manager.query<{ unique_code: number }[]>(
+        `SELECT t.unique_code FROM transactions t
+         WHERE ${MANUAL_SQL} AND t.unique_code IS NOT NULL
+         ORDER BY t.created_at DESC LIMIT 1`,
+      );
+      const uniqueCode = pickUniqueCode(
+        taken.map((row) => row.code),
+        last?.unique_code ?? null,
+      );
       if (uniqueCode === null) {
         throw codedError(
           HttpStatus.SERVICE_UNAVAILABLE,
@@ -148,9 +166,14 @@ export class ManualCheckoutService {
         ...pricing,
         paymentStatus: PaymentStatus.PENDING,
         providerStatus: ProviderStatus.PENDING,
-        paymentMethod: dto.payment_method,
+        paymentMethod: PAYMENT_METHOD_OF[method.type],
         uniqueCode,
         paymentTokenHash: hash,
+        manualPaymentMethodId: method.id,
+        manualPaymentSnapshot: manualPaymentSnapshot(method),
+        // Not now(): that is the transaction's start, before the lock wait,
+        // so "newest" above could disagree with the order codes were taken.
+        createdAt: () => 'clock_timestamp()',
       });
     });
 
@@ -164,6 +187,7 @@ export class ManualCheckoutService {
       coin_amount: order.coinAmount,
       bonus_coin: order.bonusCoin,
       expires_at: manualExpiresAt(order.createdAt),
+      manual_payment: order.manualPaymentSnapshot,
     };
   }
 
@@ -195,6 +219,7 @@ export class ManualCheckoutService {
         grossAmount: order.grossAmount,
         targetUserId: order.targetUserId,
         paymentMethod: order.paymentMethod,
+        methodName: order.manualPaymentSnapshot?.name ?? null,
       });
     }
     return this.topupService.getTransactionStatus(id);

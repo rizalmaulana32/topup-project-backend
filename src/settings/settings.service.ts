@@ -1,10 +1,7 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import {
-  ManualBankAccount,
-  PlatformSettings,
-} from './entities/platform-settings.entity';
+import { PlatformSettings } from './entities/platform-settings.entity';
 
 const SETTINGS_ROW_ID = 1;
 
@@ -55,8 +52,6 @@ export class SettingsService {
     adminBankName?: string;
     adminAccountNumber?: string;
     adminAccountHolder?: string;
-    manualQrisEnabled?: boolean;
-    manualBankAccounts?: ManualBankAccount[];
   }): Promise<PlatformSettings> {
     const current = await this.get();
 
@@ -93,54 +88,6 @@ export class SettingsService {
     if (params.adminAccountHolder !== undefined) {
       current.adminAccountHolder = params.adminAccountHolder;
     }
-    if (params.manualQrisEnabled !== undefined) {
-      current.manualQrisEnabled = params.manualQrisEnabled;
-    }
-    if (params.manualBankAccounts !== undefined) {
-      // Copied field by field: the DTO instances must not leak into jsonb.
-      current.manualBankAccounts = params.manualBankAccounts.map((a) => ({
-        bank_name: a.bank_name,
-        account_number: a.account_number,
-        account_holder: a.account_holder,
-      }));
-    }
-
     return this.settingsRepository.save(current);
-  }
-
-  async setManualQris(image: Buffer): Promise<PlatformSettings> {
-    const mimeType = detectImageMimeType(image);
-    if (!mimeType) {
-      throw new BadRequestException('QRIS image must be PNG, JPEG or WebP');
-    }
-    await this.get();
-    await this.settingsRepository.update(SETTINGS_ROW_ID, {
-      manualQrisImage: image,
-      manualQrisMimeType: mimeType,
-    });
-    return this.get();
-  }
-
-  async clearManualQris(): Promise<PlatformSettings> {
-    await this.get();
-    await this.settingsRepository.update(SETTINGS_ROW_ID, {
-      manualQrisImage: null,
-      manualQrisMimeType: null,
-      manualQrisEnabled: false,
-    });
-    return this.get();
-  }
-
-  /** The uploaded image, or null if none (ignores the enabled toggle). */
-  async getManualQris(): Promise<{ image: Buffer; mimeType: string } | null> {
-    const row = await this.settingsRepository
-      .createQueryBuilder('s')
-      .addSelect('s.manualQrisImage')
-      .where('s.id = :id', { id: SETTINGS_ROW_ID })
-      .getOne();
-    if (!row?.manualQrisImage || !row.manualQrisMimeType) {
-      return null;
-    }
-    return { image: row.manualQrisImage, mimeType: row.manualQrisMimeType };
   }
 }

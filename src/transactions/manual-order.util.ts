@@ -11,7 +11,7 @@ import {
 } from './entities/transaction.entity';
 
 /**
- * Rules for manual (QRIS statis / transfer bank) orders, PRD §5. Every JS
+ * Rules for manual (QRIS / transfer bank / e-wallet) orders, PRD §5. Every JS
  * rule here has an SQL twin below that must say the same thing: the JS one
  * answers for a loaded row, the SQL one filters or guards an UPDATE.
  */
@@ -20,7 +20,7 @@ import {
 export const MANUAL_ORDER_EXPIRY_MINUTES = 10;
 /** How long an expired order can still be confirmed (late), approved or rejected. */
 export const MANUAL_ORDER_HANDLING_HOURS = 24;
-export const MAX_UNIQUE_CODE = 500;
+export const MAX_UNIQUE_CODE = 100;
 
 export type ManualStatus =
   | 'awaiting_confirmation'
@@ -124,17 +124,20 @@ export function manualOrderPricing(
   };
 }
 
-/** A random free code in 1..500, or null when every code is taken. */
+/**
+ * The next code in the global 1..100 cycle after lastCode (the newest manual
+ * order's, null if none), skipping takenCodes; null when all 100 are taken.
+ */
 export function pickUniqueCode(
   takenCodes: Iterable<number>,
-  random: () => number = Math.random,
+  lastCode: number | null,
 ): number | null {
   const taken = new Set(takenCodes);
-  const free: number[] = [];
-  for (let code = 1; code <= MAX_UNIQUE_CODE; code += 1) {
-    if (!taken.has(code)) free.push(code);
+  for (let step = 0; step < MAX_UNIQUE_CODE; step += 1) {
+    const code = (((lastCode ?? 0) + step) % MAX_UNIQUE_CODE) + 1;
+    if (!taken.has(code)) return code;
   }
-  return free.length === 0 ? null : free[Math.floor(random() * free.length)];
+  return null;
 }
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
