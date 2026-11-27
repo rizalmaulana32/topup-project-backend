@@ -1686,6 +1686,10 @@ describe('Manual orders (e2e)', () => {
         provider_status: 'failed',
         handled_by: super2Id,
       });
+      // No second send: the button can't approve it again, the coin may be there.
+      const again = await approve(o.id).expect(409);
+      expect((again.body as ErrorBody).code).toBe('ORDER_ALREADY_HANDLED');
+      expect(injectCoin).toHaveBeenCalledTimes(1);
     });
 
     it('injectCoin throwing counts as an unknown outcome', async () => {
