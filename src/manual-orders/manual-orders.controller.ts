@@ -27,23 +27,23 @@ import { ManualOrdersService } from './manual-orders.service';
 
 type AdminRequest = Request & { user: AuthenticatedUser };
 
-/** Order Manual for web and the admin app; the same rules for admin and superadmin. */
+/** Order Manual for web and the admin app: superadmin only (role admin only sends coin, via admin-panel). */
 @ApiTags('admin-manual-orders')
 @ApiBearerAuth()
 @ApiForbiddenResponse({
   description:
-    '`{ statusCode: 403, code: "ADMIN_INACTIVE", message }` when the user is inactive or the admin profile was deleted',
+    'Role other than superadmin; or `{ statusCode: 403, code: "ADMIN_INACTIVE", message }` when the superadmin account is inactive',
 })
 @Controller('admin/manual-orders')
 @UseGuards(JwtAuthGuard, RolesGuard, ActiveAdminGuard)
-@Roles(UserRole.SUPERADMIN, UserRole.ADMIN)
+@Roles(UserRole.SUPERADMIN)
 export class ManualOrdersController {
   constructor(private readonly manualOrdersService: ManualOrdersService) {}
 
   @Get()
   @ApiOperation({
     summary:
-      'Manual orders of one tab (awaiting_confirmation oldest confirmation first, others newest first) plus counts for all five tabs. mine=true: only orders the caller handled, counts too.',
+      'Superadmin only. Manual orders of one tab (awaiting_confirmation oldest confirmation first, others newest first) plus counts for all five tabs. mine=true: only orders the caller handled, counts too.',
   })
   async list(
     @Query() query: ListManualOrdersDto,
@@ -69,7 +69,7 @@ export class ManualOrdersController {
   @Post(':id/approve')
   @ApiOperation({
     summary:
-      'Approve: sends coin_amount to the Momo ID, credits referral commission like a LinkQu payment, and (role admin) takes coin_amount off coin_limit. Pending (confirmed or not) or expired < 24 h. 409 ORDER_ALREADY_HANDLED / ORDER_NOT_APPROVABLE / DUPLICATE_COIN_SEND, 400 INSUFFICIENT_COIN_LIMIT, 502 COIN_SEND_REJECTED (order restored, retry allowed) / COIN_SEND_UNKNOWN (stays paid; check Riwayat Kirim Koin).',
+      'Approve (superadmin only): sends coin_amount to the Momo ID and credits referral commission like a LinkQu payment. Pending (confirmed or not) or expired < 24 h. 409 ORDER_ALREADY_HANDLED / ORDER_NOT_APPROVABLE / DUPLICATE_COIN_SEND, 502 COIN_SEND_REJECTED (order restored, retry allowed) / COIN_SEND_UNKNOWN (stays paid; check Riwayat Kirim Koin).',
   })
   async approve(@Param('id') id: string, @Req() request: AdminRequest) {
     const data = await this.manualOrdersService.approve(id, request.user);
@@ -79,7 +79,7 @@ export class ManualOrdersController {
   @Post(':id/reject')
   @ApiOperation({
     summary:
-      'Reject, with an optional reason (max 200 chars, shown to the customer). 409 ORDER_ALREADY_HANDLED / ORDER_NOT_REJECTABLE.',
+      'Reject (superadmin only), with an optional reason (max 200 chars, shown to the customer). 409 ORDER_ALREADY_HANDLED / ORDER_NOT_REJECTABLE.',
   })
   async reject(
     @Param('id') id: string,

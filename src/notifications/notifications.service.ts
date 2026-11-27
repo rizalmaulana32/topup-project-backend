@@ -9,14 +9,10 @@ import {
 } from 'firebase-admin/messaging';
 import { In, Repository } from 'typeorm';
 import {
-  ADMIN_ACCOUNT_SQL,
-  AdminAccountRow,
-  isActiveAdmin,
-} from '../auth/active-admin.guard';
-import {
   ManualPaymentMethod,
   PaymentMethod,
 } from '../transactions/entities/transaction.entity';
+import { UserRole, UserStatus } from '../users/entities/user.entity';
 import { DeviceToken } from './entities/device-token.entity';
 
 /** The fields of a manual-order transaction the notification needs. */
@@ -186,12 +182,18 @@ export class NotificationsService {
     }
   }
 
+  /** Only active superadmins approve manual orders, so only they get the push. */
   private async findRecipientTokens(): Promise<string[]> {
     const rows = await this.deviceTokens.query<
-      (AdminAccountRow & { token: string })[]
+      { token: string; role: UserRole; status: UserStatus }[]
     >(
-      `SELECT dt.token, ${ADMIN_ACCOUNT_SQL} JOIN device_tokens dt ON dt.user_id = u.id`,
+      `SELECT dt.token, u.role, u.status FROM device_tokens dt JOIN users u ON u.id = dt.user_id`,
     );
-    return rows.filter(isActiveAdmin).map((row) => row.token);
+    return rows
+      .filter(
+        (row) =>
+          row.role === UserRole.SUPERADMIN && row.status === UserStatus.ACTIVE,
+      )
+      .map((row) => row.token);
   }
 }

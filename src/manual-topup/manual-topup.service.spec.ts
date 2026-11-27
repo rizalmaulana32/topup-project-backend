@@ -4,7 +4,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { AdminProfile } from './entities/admin-profile.entity';
 import { ManualTopup, ManualTopupStatus } from './entities/manual-topup.entity';
 import { ManualTopupSend } from './entities/manual-topup-send.entity';
@@ -599,18 +599,25 @@ describe('ManualTopupService admin management', () => {
 });
 
 describe('ManualTopupService.reserveBudget', () => {
-  let createQueryRunner: jest.Mock;
   let manager: { findOne: jest.Mock; update: jest.Mock };
+  let queryRunner: Record<string, jest.Mock | typeof manager>;
   let service: ManualTopupService;
 
   beforeEach(() => {
-    createQueryRunner = jest.fn();
     manager = { findOne: jest.fn(), update: jest.fn() };
+    queryRunner = {
+      manager,
+      connect: jest.fn(),
+      startTransaction: jest.fn(),
+      commitTransaction: jest.fn(),
+      rollbackTransaction: jest.fn(),
+      release: jest.fn(),
+    };
     service = new ManualTopupService(
       {} as unknown as Repository<AdminProfile>,
       {} as unknown as Repository<ManualTopup>,
       {} as unknown as Repository<ManualTopupSend>,
-      { createQueryRunner } as unknown as DataSource,
+      { createQueryRunner: () => queryRunner } as unknown as DataSource,
       {} as unknown as UsersService,
       {} as unknown as ProviderTopUpPort,
       {} as unknown as AffiliatesService,
@@ -618,14 +625,14 @@ describe('ManualTopupService.reserveBudget', () => {
     );
   });
 
-  it('deducts inside the caller’s transaction when given a manager', async () => {
+  it('deducts under a row lock in its own transaction', async () => {
     manager.findOne.mockResolvedValue({
       id: '7',
       userId: '12',
       coinLimit: '1000.00',
     });
 
-    await service.reserveBudget('12', 300, manager as unknown as EntityManager);
+    await service.reserveBudget('12', 300);
 
     expect(manager.findOne).toHaveBeenCalledWith(AdminProfile, {
       where: { userId: '12' },
@@ -634,10 +641,10 @@ describe('ManualTopupService.reserveBudget', () => {
     expect(manager.update).toHaveBeenCalledWith(AdminProfile, '7', {
       coinLimit: '700.00',
     });
-    expect(createQueryRunner).not.toHaveBeenCalled();
+    expect(queryRunner.commitTransaction).toHaveBeenCalled();
   });
 
-  it('throws InsufficientCoinLimitError carrying the remaining limit and the need', async () => {
+  it('throws InsufficientCoinLimitError (400) and rolls back when the limit is short', async () => {
     manager.findOne.mockResolvedValue({
       id: '7',
       userId: '12',
@@ -645,16 +652,15 @@ describe('ManualTopupService.reserveBudget', () => {
     });
 
     const error: unknown = await service
-      .reserveBudget('12', 300, manager as unknown as EntityManager)
+      .reserveBudget('12', 300)
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(InsufficientCoinLimitError);
     expect(error).toBeInstanceOf(BadRequestException);
     expect(error).toMatchObject({
-      coinLimit: '100.00',
-      needed: 300,
       message: 'Insufficient coin limit (remaining: 100.00, needed: 300)',
     });
     expect(manager.update).not.toHaveBeenCalled();
+    expect(queryRunner.rollbackTransaction).toHaveBeenCalled();
   });
 });

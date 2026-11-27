@@ -74,18 +74,12 @@ const DUPLICATE_CREATE_WINDOW_SECONDS = 10;
 export const manualTopupSendKey = (manualTopupId: string, sendId: string) =>
   `${manualTopupId}#${sendId}`;
 
-/** Not enough coin_limit left. Same 400 body as before; coinLimit/needed let callers report them. */
+/** Not enough coin_limit left (400). */
 export class InsufficientCoinLimitError extends BadRequestException {
-  readonly coinLimit: string;
-
-  constructor(
-    coinLimit: string | null,
-    readonly needed: number,
-  ) {
+  constructor(coinLimit: string | null, needed: number) {
     super(
       `Insufficient coin limit (remaining: ${coinLimit ?? 0}, needed: ${needed})`,
     );
-    this.coinLimit = coinLimit ?? '0.00';
   }
 }
 
@@ -995,19 +989,8 @@ export class ManualTopupService {
     }
   }
 
-  /**
-   * Takes `amount` off the admin's coin_limit under a row lock. With
-   * `manager` it runs inside the caller's transaction (manual-order Approve
-   * claims the order in the same one); without, in its own.
-   */
-  async reserveBudget(
-    createdBy: string,
-    amount: number,
-    manager?: EntityManager,
-  ): Promise<void> {
-    if (manager) {
-      return this.deductBudget(manager, createdBy, amount);
-    }
+  /** Takes `amount` off the admin's coin_limit under a row lock, in its own transaction. */
+  async reserveBudget(createdBy: string, amount: number): Promise<void> {
     const queryRunner = this.dataSource.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();

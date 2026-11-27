@@ -175,7 +175,7 @@ describe('NotificationsService', () => {
   });
 
   describe('notifyManualOrderConfirmed', () => {
-    it('sends only to active superadmins and active admins with a live profile', async () => {
+    it('sends only to active superadmins, never to admins even with a token', async () => {
       query.mockResolvedValue([
         row('superadmin', UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
         row('admin', UserRole.ADMIN, UserStatus.ACTIVE, true),
@@ -194,7 +194,7 @@ describe('NotificationsService', () => {
       expect(sendEachForMulticast).toHaveBeenCalledTimes(1);
       expect(sendEachForMulticast).toHaveBeenCalledWith({
         ...buildManualOrderMessage(ORDER),
-        tokens: ['superadmin', 'admin'],
+        tokens: ['superadmin'],
       });
     });
 
@@ -240,7 +240,7 @@ describe('NotificationsService', () => {
 
     it('keeps tokens and does not throw on other FCM errors', async () => {
       query.mockResolvedValue([
-        row('a', UserRole.ADMIN, UserStatus.ACTIVE, true),
+        row('a', UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
       ]);
       sendEachForMulticast.mockResolvedValue({
         responses: [fail('messaging/server-unavailable')],
@@ -255,7 +255,7 @@ describe('NotificationsService', () => {
 
     it('does not throw when the FCM call itself fails', async () => {
       query.mockResolvedValue([
-        row('a', UserRole.ADMIN, UserStatus.ACTIVE, true),
+        row('a', UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
       ]);
       sendEachForMulticast.mockRejectedValue(new Error('socket hang up'));
 

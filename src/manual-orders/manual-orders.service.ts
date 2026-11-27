@@ -11,11 +11,6 @@ import { DataSource, Repository } from 'typeorm';
 import { AffiliatesService } from '../affiliates/affiliates.service';
 import { AuthenticatedUser } from '../auth/types/jwt-payload';
 import { codedError } from '../common/coded-error.util';
-import { AdminProfile } from '../manual-topup/entities/admin-profile.entity';
-import {
-  InsufficientCoinLimitError,
-  ManualTopupService,
-} from '../manual-topup/manual-topup.service';
 import { PROVIDER_TOP_UP_PORT } from '../provider/provider-top-up.port';
 import type {
   InjectCoinResult,
@@ -39,14 +34,10 @@ import {
   UNHANDLED_STATUS_SQL,
 } from '../transactions/manual-order.util';
 import { TransactionsService } from '../transactions/transactions.service';
-import { UserRole } from '../users/entities/user.entity';
 import { affectedRows } from './manual-checkout.service';
 
 /** coin_sends.source of an Approve; listed in MANUAL_COIN_SEND_SOURCES. */
 const MANUAL_ORDER_PROVIDER_CODE = 'MANUAL_ORDER';
-
-/** The conditional UPDATE found the order changed under us (another admin, or the customer). */
-class ClaimLost extends Error {}
 
 /** PRD §7.2 ManualOrder. */
 export function toManualOrder(
@@ -97,7 +88,6 @@ export class ManualOrdersService {
     private readonly dataSource: DataSource,
     @Inject(PROVIDER_TOP_UP_PORT)
     private readonly provider: ProviderTopUpPort,
-    private readonly manualTopupService: ManualTopupService,
     private readonly topupService: TopupService,
     private readonly transactionsService: TransactionsService,
   ) {}
@@ -167,9 +157,8 @@ export class ManualOrdersService {
 
   /**
    * PRD §5.5. One atomic claim (UPDATE ... WHERE still unhandled) decides
-   * which of two concurrent Approve/Reject wins; an admin's coin_limit is
-   * taken in the same transaction, so a lost claim gives it back. The coin
-   * send runs after the commit - never inside a DB transaction.
+   * which of two concurrent Approve/Reject wins. The coin send runs after
+   * the commit - never inside a DB transaction. Superadmin only, no coin_limit.
    */
   async approve(id: string, caller: AuthenticatedUser): Promise<ManualOrder> {
     const order = await this.findManualOrFail(id);
@@ -177,37 +166,18 @@ export class ManualOrdersService {
       throw this.notHandleable(order, 'ORDER_NOT_APPROVABLE');
     }
     const coin = Number(order.coinAmount);
-    const chargesBudget = caller.role === UserRole.ADMIN;
 
-    try {
-      await this.dataSource.transaction(async (manager) => {
-        if (chargesBudget) {
-          await this.manualTopupService.reserveBudget(caller.id, coin, manager);
-        }
-        const claimed = await affectedRows(
-          manager,
-          `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()
-           WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
-          [id, caller.id],
-        );
-        if (!claimed) throw new ClaimLost();
-      });
-    } catch (error) {
-      if (error instanceof InsufficientCoinLimitError) {
-        throw codedError(
-          HttpStatus.BAD_REQUEST,
-          'INSUFFICIENT_COIN_LIMIT',
-          error.message,
-          { coin_limit: error.coinLimit, needed: order.coinAmount },
-        );
-      }
-      if (error instanceof ClaimLost) {
-        throw this.notHandleable(
-          await this.findManualOrFail(id),
-          'ORDER_NOT_APPROVABLE',
-        );
-      }
-      throw error;
+    const claimed = await affectedRows(
+      this.dataSource.manager,
+      `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()
+       WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
+      [id, caller.id],
+    );
+    if (!claimed) {
+      throw this.notHandleable(
+        await this.findManualOrFail(id),
+        'ORDER_NOT_APPROVABLE',
+      );
     }
 
     let result: InjectCoinResult;
@@ -233,16 +203,6 @@ export class ManualOrdersService {
       await this.afterSend(id, 'recording the send', () =>
         this.transactionsService.markProviderResult(id, result),
       );
-      if (chargesBudget) {
-        await this.afterSend(id, 'adding total_coin_sent', () =>
-          this.dataSource.manager.increment(
-            AdminProfile,
-            { userId: caller.id },
-            'totalCoinSent',
-            coin,
-          ),
-        );
-      }
       await this.afterSend(
         id,
         `crediting commission (code ${order.referralCode})`,
@@ -256,22 +216,12 @@ export class ManualOrdersService {
     }
 
     if (result.rejected) {
-      // Provider definitely sent nothing: undo the claim and the budget.
+      // Provider definitely sent nothing: undo the claim.
       try {
-        await this.dataSource.transaction(async (manager) => {
-          await manager.query(
-            `UPDATE transactions t SET payment_status = ${UNHANDLED_STATUS_SQL}, paid_at = NULL, handled_by = NULL, handled_at = NULL WHERE t.id = $1`,
-            [id],
-          );
-          if (chargesBudget) {
-            await manager.increment(
-              AdminProfile,
-              { userId: caller.id },
-              'coinLimit',
-              coin,
-            );
-          }
-        });
+        await this.dataSource.query(
+          `UPDATE transactions t SET payment_status = ${UNHANDLED_STATUS_SQL}, paid_at = NULL, handled_by = NULL, handled_at = NULL WHERE t.id = $1`,
+          [id],
+        );
         this.logger.warn(
           `Manual order ${id}: coin send refused, order restored: ${result.response}`,
         );
@@ -294,7 +244,7 @@ export class ManualOrdersService {
           );
     }
 
-    // Timeout / 5xx: like LinkQu, stays paid with provider_status failed and the budget spent.
+    // Timeout / 5xx: like LinkQu, stays paid with provider_status failed.
     await this.transactionsService.markProviderResult(id, result);
     this.logger.error(
       `Manual order ${id}: coin send outcome unknown (${result.response}) - check Riwayat Kirim Koin before resending`,
