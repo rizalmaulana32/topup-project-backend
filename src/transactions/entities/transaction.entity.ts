@@ -41,6 +41,9 @@ export interface ManualPaymentSnapshot {
   account_number: string | null;
   account_holder: string | null;
   image_url: string | null;
+  /** Absent on orders made before providers existed. */
+  provider?: string | null;
+  logo_url?: string | null;
 }
 
 export enum ProviderStatus {

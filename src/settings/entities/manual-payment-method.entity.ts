@@ -25,8 +25,13 @@ export class ManualPaymentMethod {
   @Column({ type: 'enum', enum: ManualMethodType })
   type: ManualMethodType;
 
+  /** bank/ewallet: the catalog name of provider. qris: free text. */
   @Column({ type: 'varchar', length: 50 })
   name: string;
+
+  /** Catalog code (payment-providers.ts) for bank/ewallet; null for qris and unmatched old rows. */
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  provider: string | null;
 
   /** Digits; null for qris. */
   @Column({

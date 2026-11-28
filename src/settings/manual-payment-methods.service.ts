@@ -17,6 +17,7 @@ import {
   ManualPaymentMethod,
 } from './entities/manual-payment-method.entity';
 import { PaymentMode } from './entities/platform-settings.entity';
+import { findProvider, providerLogoUrl } from './payment-providers';
 import { detectImageMimeType, SettingsService } from './settings.service';
 
 export const MAX_MANUAL_METHODS = 10;
@@ -41,6 +42,8 @@ export const toPublicManualMethod = (m: ManualPaymentMethod) => ({
   id: m.id,
   type: m.type,
   name: m.name,
+  provider: m.provider,
+  logo_url: providerLogoUrl(m.provider),
   account_number: m.accountNumber,
   account_holder: m.accountHolder,
   image_url: manualMethodImageUrl(m),
@@ -50,6 +53,8 @@ export const toManualMethodResponse = (m: ManualPaymentMethod) => ({
   id: m.id,
   type: m.type,
   name: m.name,
+  provider: m.provider,
+  logo_url: providerLogoUrl(m.provider),
   account_number: m.accountNumber,
   account_holder: m.accountHolder,
   has_image: m.imageMimeType !== null,
@@ -69,6 +74,8 @@ export const manualPaymentSnapshot = (
   account_number: m.accountNumber,
   account_holder: m.accountHolder,
   image_url: manualMethodImageUrl(m),
+  provider: m.provider,
+  logo_url: providerLogoUrl(m.provider),
 });
 
 const noActiveMethod = () =>
@@ -79,7 +86,10 @@ const noActiveMethod = () =>
   );
 
 export interface ManualMethodChanges {
+  /** qris only; bank/ewallet take the catalog name of provider. */
   name?: string;
+  /** bank/ewallet only: a catalog code of the same type. */
+  provider?: string;
   account_number?: string | null;
   account_holder?: string | null;
   is_active?: boolean;
@@ -134,12 +144,14 @@ export class ManualPaymentMethodsService {
       const method = repo.create({
         type: params.type,
         name: params.name,
+        provider: null,
         accountNumber: params.account_number ?? null,
         accountHolder: params.account_holder ?? null,
         isActive: params.is_active ?? false,
         sortOrder: params.sort_order ?? 0,
         imageMimeType: null,
       });
+      applyIdentity(method, params);
       assertValid(method);
       return repo.save(method);
     });
@@ -153,7 +165,7 @@ export class ManualPaymentMethodsService {
       const repo = manager.getRepository(ManualPaymentMethod);
       const method = await this.findOrFail(id, repo);
       const wasActive = method.isActive;
-      if (changes.name !== undefined) method.name = changes.name;
+      applyIdentity(method, changes);
       if (changes.account_number !== undefined) {
         method.accountNumber = changes.account_number;
       }
@@ -260,6 +272,42 @@ export class ManualPaymentMethodsService {
       throw new NotFoundException(`Manual payment method ${id} not found`);
     }
     return method;
+  }
+}
+
+const unknownProvider = (code: string, type: ManualMethodType) =>
+  codedError(
+    HttpStatus.BAD_REQUEST,
+    'UNKNOWN_PAYMENT_PROVIDER',
+    `${code} is not a ${type} provider`,
+  );
+
+/** qris: free name, no provider. bank/ewallet: provider from the catalog, name follows it. */
+function applyIdentity(m: ManualPaymentMethod, changes: ManualMethodChanges) {
+  if (m.type === ManualMethodType.QRIS) {
+    if (changes.provider !== undefined) {
+      throw new BadRequestException('A qris method has no provider');
+    }
+    if (changes.name !== undefined) m.name = changes.name;
+    if (!m.name?.trim()) throw new BadRequestException('name is required');
+    return;
+  }
+  if (changes.name !== undefined) {
+    throw new BadRequestException(
+      `A ${m.type} method takes its name from provider; do not send name`,
+    );
+  }
+  if (changes.provider !== undefined) {
+    const provider = findProvider(changes.provider);
+    if (provider?.type !== m.type) {
+      throw unknownProvider(changes.provider, m.type);
+    }
+    m.provider = provider.code;
+    m.name = provider.name;
+  }
+  // Old rows the migration could not match get one on their first edit.
+  if (!m.provider) {
+    throw new BadRequestException(`A ${m.type} method needs provider`);
   }
 }
 

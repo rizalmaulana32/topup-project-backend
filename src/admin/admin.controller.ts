@@ -66,6 +66,10 @@ import {
   ManualPaymentMethodsService,
   toManualMethodResponse,
 } from '../settings/manual-payment-methods.service';
+import {
+  PAYMENT_PROVIDERS,
+  toProviderResponse,
+} from '../settings/payment-providers';
 import { SettingsService } from '../settings/settings.service';
 import { TopupService } from '../topup/topup.service';
 import { PaymentStatus } from '../transactions/entities/transaction.entity';
@@ -532,10 +536,20 @@ export class AdminController {
     return { success: true, data: methods.map(toManualMethodResponse) };
   }
 
+  // Before any manual-payment-methods/:id route.
+  @Get('manual-payment-methods/providers')
+  @ApiOperation({
+    summary:
+      'Bank and e-wallet catalog for the dropdown, in display order: [{ code, type bank|ewallet, name, logo_url }]. logo_url is null when there is no logo file (show initials).',
+  })
+  listPaymentProviders() {
+    return { success: true, data: PAYMENT_PROVIDERS.map(toProviderResponse) };
+  }
+
   @Post('manual-payment-methods')
   @ApiOperation({
     summary:
-      'Add a manual payment method (max 10). bank/ewallet: account_number (5-30 digits) and account_holder required. qris: no account fields; is_active true only after its image is uploaded (400 QRIS_IMAGE_REQUIRED). 400 MANUAL_METHOD_LIMIT.',
+      'Add a manual payment method (max 10). bank/ewallet: provider (catalog code of the same type, else 400 UNKNOWN_PAYMENT_PROVIDER), account_number (5-30 digits) and account_holder required; name is not sent, it becomes the catalog name. qris: name required, no provider or account fields; is_active true only after its image is uploaded (400 QRIS_IMAGE_REQUIRED). 400 MANUAL_METHOD_LIMIT.',
   })
   async createManualPaymentMethod(@Body() dto: CreateManualPaymentMethodDto) {
     const method = await this.manualPaymentMethods.create(dto);
@@ -545,7 +559,7 @@ export class AdminController {
   @Patch('manual-payment-methods/:id')
   @ApiOperation({
     summary:
-      'Edit a manual payment method (type cannot change). Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
+      'Edit a manual payment method (type cannot change). bank/ewallet: provider may change within the same type (name follows); name is rejected; an old row without provider must get one on its first edit. Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
   })
   async updateManualPaymentMethod(
     @Param('id', ParseUUIDPipe) id: string,

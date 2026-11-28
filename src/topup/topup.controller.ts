@@ -12,12 +12,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { readFile } from 'fs/promises';
 import { Throttle } from '@nestjs/throttler';
 import { ClientIpThrottlerGuard } from '../common/client-ip-throttler.guard';
 import { CheckIdDto } from './dto/check-id.dto';
 import { CheckoutCustomAmountDto } from './dto/checkout-custom-amount.dto';
 import { EstimateCustomAmountDto } from './dto/estimate-custom-amount.dto';
 import { ManualPaymentMethodsService } from '../settings/manual-payment-methods.service';
+import { providerLogoPath } from '../settings/payment-providers';
 import { TopupService } from './topup.service';
 
 @ApiTags('topup')
@@ -48,7 +50,7 @@ export class TopupController {
   @Get('config')
   @ApiOperation({
     summary:
-      'Public top-up page config (no auth): whether the 0.7% extra coin is currently on, its rate, and the minimum custom amount - for banners/validation before the customer types a nominal. Use /topup/estimate for actual coin numbers. payment_mode (linkqu|manual: which checkout to show), manual_payment_methods (active methods { id, type qris|bank|ewallet, name, account_number, account_holder, image_url } in display order; always [] in linkqu mode), manual_order_expiry_minutes (10).',
+      'Public top-up page config (no auth): whether the 0.7% extra coin is currently on, its rate, and the minimum custom amount - for banners/validation before the customer types a nominal. Use /topup/estimate for actual coin numbers. payment_mode (linkqu|manual: which checkout to show), manual_payment_methods (active methods { id, type qris|bank|ewallet, name, provider, logo_url, account_number, account_holder, image_url } in display order; always [] in linkqu mode), manual_order_expiry_minutes (10).',
   })
   async getConfig() {
     const data = await this.topupService.getPublicConfig();
@@ -69,6 +71,23 @@ export class TopupController {
       throw new NotFoundException('No image for this payment method');
     }
     return new StreamableFile(found.image, { type: found.mimeType });
+  }
+
+  @Get('payment-providers/:code/logo')
+  @ApiOperation({
+    summary:
+      'Public PNG logo of a bank/e-wallet provider (no auth) - use logo_url from the method or the catalog. 404 for an unknown code or a provider without a logo.',
+  })
+  @Header('Content-Type', 'image/png')
+  @Header('Cache-Control', 'public, max-age=604800')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getPaymentProviderLogo(
+    @Param('code') code: string,
+  ): Promise<StreamableFile> {
+    const path = providerLogoPath(code);
+    const file = path && (await readFile(path).catch(() => null));
+    if (!file) throw new NotFoundException('No logo for this provider');
+    return new StreamableFile(file, { type: 'image/png' });
   }
 
   @Get('estimate')

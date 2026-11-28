@@ -12,15 +12,23 @@ import {
 } from 'class-validator';
 import { ManualMethodType } from '../../settings/entities/manual-payment-method.entity';
 
-/** Per-type rules (bank/ewallet need an account, qris has none) are checked by the service. */
+/** Per-type rules (bank/ewallet need provider and an account, qris a name and no account) are checked by the service. */
 export class CreateManualPaymentMethodDto {
   @IsEnum(ManualMethodType)
   type: ManualMethodType;
 
+  /** qris only (required). bank/ewallet: omit; the name comes from provider. */
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @MaxLength(50)
-  name: string;
+  name?: string;
+
+  /** bank/ewallet only (required): a code from GET admin/manual-payment-methods/providers of the same type. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  provider?: string;
 
   /** bank/ewallet: digits only, 5-30. qris: omit or null. */
   @IsOptional()

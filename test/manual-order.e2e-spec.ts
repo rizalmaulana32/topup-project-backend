@@ -257,30 +257,49 @@ describe('Manual orders (e2e)', () => {
     });
 
     it('validates per type', async () => {
-      await create({ type: 'bank', name: 'BCA' }).expect(400);
+      const account = {
+        account_number: '1234567890',
+        account_holder: 'PT Contoh',
+      };
+      await create({ type: 'bank', provider: 'bca' }).expect(400);
       await create({
         type: 'bank',
-        name: 'BCA',
+        provider: 'bca',
         account_number: '1234',
         account_holder: 'PT Contoh',
       }).expect(400);
       await create({
         type: 'ewallet',
-        name: 'DANA',
+        provider: 'dana',
         account_number: '0812abc',
         account_holder: 'YAY',
       }).expect(400);
       await create({
         type: 'ewallet',
-        name: 'DANA',
+        provider: 'dana',
         account_number: '081234567890',
       }).expect(400);
+      // bank/ewallet: provider required, name never sent.
+      await create({ type: 'bank', ...account }).expect(400);
       await create({
         type: 'bank',
-        name: 'x'.repeat(51),
-        account_number: '1234567890',
-        account_holder: 'PT Contoh',
+        provider: 'bca',
+        name: 'BCA',
+        ...account,
       }).expect(400);
+      for (const [type, provider] of [
+        ['bank', 'nope'],
+        ['bank', 'dana'],
+        ['ewallet', 'bca'],
+        ['bank', '../bca'],
+      ]) {
+        const res = await create({ type, provider, ...account }).expect(400);
+        expect(codeOf(res)).toBe('UNKNOWN_PAYMENT_PROVIDER');
+      }
+      // qris: name required, no provider.
+      await create({ type: 'qris' }).expect(400);
+      await create({ type: 'qris', name: 'x'.repeat(51) }).expect(400);
+      await create({ type: 'qris', name: 'QRIS', provider: 'bca' }).expect(400);
       await create({
         type: 'qris',
         name: 'QRIS',
@@ -322,7 +341,7 @@ describe('Manual orders (e2e)', () => {
         (
           await create({
             type: 'bank',
-            name: 'BCA',
+            provider: 'bca',
             account_number: '1234567890',
             account_holder: 'PT Contoh',
             is_active: true,
@@ -330,6 +349,11 @@ describe('Manual orders (e2e)', () => {
           }).expect(201)
         ).body as { data: Method }
       ).data;
+      expect(bank).toMatchObject({
+        name: 'Bank Central Asia (BCA)',
+        provider: 'bca',
+        logo_url: '/api/v1/topup/payment-providers/bca/logo',
+      });
       method.bank = bank.id;
       const upToBank = await upload(bank.id).expect(400);
       expect(upToBank.status).toBe(400);
@@ -338,7 +362,7 @@ describe('Manual orders (e2e)', () => {
         (
           await create({
             type: 'ewallet',
-            name: 'DANA',
+            provider: 'dana',
             account_number: '081234567890',
             account_holder: 'YAY',
             is_active: true,
@@ -350,6 +374,99 @@ describe('Manual orders (e2e)', () => {
 
       // type can't change.
       await patch(bank.id, { type: 'ewallet' }).expect(400);
+
+      // provider can change within the type, and name follows it.
+      const switched = await patch(bank.id, { provider: 'bri' }).expect(200);
+      expect((switched.body as { data: Method }).data).toMatchObject({
+        provider: 'bri',
+        name: 'Bank Rakyat Indonesia (BRI)',
+        logo_url: '/api/v1/topup/payment-providers/bri/logo',
+      });
+      expect(
+        codeOf(await patch(bank.id, { provider: 'dana' }).expect(400)),
+      ).toBe('UNKNOWN_PAYMENT_PROVIDER');
+      await patch(bank.id, { name: 'BCA' }).expect(400);
+      await patch(qris.id, { provider: 'bca' }).expect(400);
+      await patch(bank.id, { provider: 'bca' }).expect(200);
+    });
+
+    it('serves the provider catalog to the superadmin only', async () => {
+      const providers = (
+        (
+          await http()
+            .get('/api/v1/admin/manual-payment-methods/providers')
+            .set(asSuperadmin)
+            .expect(200)
+        ).body as { data: Record<string, unknown>[] }
+      ).data;
+      expect(providers[0]).toEqual({
+        code: 'bca',
+        type: 'bank',
+        name: 'Bank Central Asia (BCA)',
+        logo_url: '/api/v1/topup/payment-providers/bca/logo',
+      });
+      expect(
+        providers.filter((x) => x.type === 'ewallet').map((x) => x.code),
+      ).toEqual(['dana', 'ovo', 'gopay', 'shopeepay', 'linkaja']);
+      // No logo file yet: null, and the endpoint 404s.
+      expect(providers.find((x) => x.code === 'bjb')?.logo_url).toBeNull();
+      await http()
+        .get('/api/v1/admin/manual-payment-methods/providers')
+        .set(asAdmin)
+        .expect(403);
+    });
+
+    it('serves provider logos publicly, only for catalog codes', async () => {
+      const logo = await http()
+        .get('/api/v1/topup/payment-providers/bca/logo')
+        .expect(200);
+      expect(logo.headers['content-type']).toBe('image/png');
+      expect(logo.headers['cache-control']).toBe('public, max-age=604800');
+      expect(logo.headers['x-content-type-options']).toBe('nosniff');
+      expect((logo.body as Buffer).subarray(1, 4).toString()).toBe('PNG');
+      for (const code of [
+        'nope',
+        'bjb',
+        'BCA',
+        '..%2F..%2Fpackage.json',
+        '..%2Fpayment-logos%2Fbca',
+        'bca.png',
+        '%2Fetc%2Fpasswd',
+      ]) {
+        await http()
+          .get(`/api/v1/topup/payment-providers/${code}/logo`)
+          .expect(404);
+      }
+      await http()
+        .get('/api/v1/topup/payment-providers/../../package.json')
+        .expect(404);
+    });
+
+    it('makes an old bank row without provider pick one on its first edit', async () => {
+      const [{ id }] = await dataSource.query<{ id: string }[]>(
+        `INSERT INTO manual_payment_methods (type, name, account_number, account_holder)
+         VALUES ('bank', 'Bank Lama', '1234567890', 'PT Contoh') RETURNING id`,
+      );
+      const listed = (
+        (
+          await http()
+            .get('/api/v1/admin/manual-payment-methods')
+            .set(asSuperadmin)
+            .expect(200)
+        ).body as { data: Method[] }
+      ).data.find((m) => m.id === id);
+      expect(listed).toMatchObject({
+        name: 'Bank Lama',
+        provider: null,
+        logo_url: null,
+      });
+      await patch(id, { sort_order: 9 }).expect(400);
+      const fixed = await patch(id, { provider: 'jago' }).expect(200);
+      expect((fixed.body as { data: Method }).data).toMatchObject({
+        name: 'Bank Jago',
+        provider: 'jago',
+      });
+      await remove(id).expect(200);
     });
 
     it('caps manual methods at 10 (not counting deleted ones)', async () => {
@@ -376,7 +493,7 @@ describe('Manual orders (e2e)', () => {
         (
           await create({
             type: 'bank',
-            name: 'BRI (off)',
+            provider: 'bri',
             account_number: '9876543210',
             account_holder: 'PT Contoh',
             sort_order: 3,
@@ -393,15 +510,17 @@ describe('Manual orders (e2e)', () => {
       ).data;
       expect(listed.map((m) => m.name)).toEqual([
         'QRIS',
-        'BCA',
+        'Bank Central Asia (BCA)',
         'DANA',
-        'BRI (off)',
+        'Bank Rakyat Indonesia (BRI)',
       ]);
       expect(Object.keys(listed[0]).sort()).toEqual(
         [
           'id',
           'type',
           'name',
+          'provider',
+          'logo_url',
           'account_number',
           'account_holder',
           'has_image',
@@ -417,11 +536,18 @@ describe('Manual orders (e2e)', () => {
       const cfg = await config();
       expect(cfg.payment_mode).toBe('manual');
       const methods = cfg.manual_payment_methods as Record<string, unknown>[];
-      expect(methods.map((m) => m.name)).toEqual(['QRIS', 'BCA', 'DANA']);
+      expect(methods.map((m) => m.name)).toEqual([
+        'QRIS',
+        'Bank Central Asia (BCA)',
+        'DANA',
+      ]);
+      expect(methods[0]).toMatchObject({ provider: null, logo_url: null });
       expect(methods[2]).toEqual({
         id: method.ewallet,
         type: 'ewallet',
         name: 'DANA',
+        provider: 'dana',
+        logo_url: '/api/v1/topup/payment-providers/dana/logo',
         account_number: '081234567890',
         account_holder: 'YAY',
         image_url: null,
@@ -593,6 +719,8 @@ describe('Manual orders (e2e)', () => {
           image_url: expect.stringMatching(
             /^\/api\/v1\/topup\/manual-payment-methods\/.+\/image\?v=\d+$/,
           ) as string,
+          provider: null,
+          logo_url: null,
         },
       });
 
@@ -645,7 +773,7 @@ describe('Manual orders (e2e)', () => {
         .set(asSuperadmin)
         .send({
           type: 'bank',
-          name: 'Mandiri',
+          provider: 'mandiri',
           account_number: '1112223334',
           account_holder: 'PT Contoh',
         })
@@ -679,10 +807,12 @@ describe('Manual orders (e2e)', () => {
       expect(bankData.manual_payment).toEqual({
         method_id: method.bank,
         type: 'bank',
-        name: 'BCA',
+        name: 'Bank Central Asia (BCA)',
         account_number: '1234567890',
         account_holder: 'PT Contoh',
         image_url: null,
+        provider: 'bca',
+        logo_url: '/api/v1/topup/payment-providers/bca/logo',
       });
 
       const viaEwallet = await checkout({
@@ -708,7 +838,7 @@ describe('Manual orders (e2e)', () => {
       await http()
         .patch(`/api/v1/admin/manual-payment-methods/${method.bank}`)
         .set(asSuperadmin)
-        .send({ name: 'BCA Baru', account_number: '5555555555' })
+        .send({ provider: 'bri', account_number: '5555555555' })
         .expect(200);
       const status = (
         (
@@ -734,7 +864,7 @@ describe('Manual orders (e2e)', () => {
       await http()
         .patch(`/api/v1/admin/manual-payment-methods/${method.bank}`)
         .set(asSuperadmin)
-        .send({ name: 'BCA', account_number: '1234567890' })
+        .send({ provider: 'bca', account_number: '1234567890' })
         .expect(200);
     });
 
