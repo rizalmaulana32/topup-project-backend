@@ -2023,4 +2023,98 @@ describe('Manual orders (e2e)', () => {
       expect(sheet.getRow(2).getCell(column).value).toBe('manual_qris');
     });
   });
+
+  describe('own name (admin/me)', () => {
+    const me = (headers: Record<string, string>) =>
+      http().get('/api/v1/admin/me').set(headers);
+    const rename = (headers: Record<string, string>, body: object) =>
+      http().patch('/api/v1/admin/me').set(headers).send(body);
+
+    it('changes only the caller name, trimmed, and handled_by shows it', async () => {
+      const [order] = await dataSource.query<{ id: string }[]>(
+        `SELECT id FROM transactions WHERE handled_by IS NOT NULL LIMIT 1`,
+      );
+      await dataSource.query(
+        `UPDATE transactions SET handled_by = $2 WHERE id = $1`,
+        [order.id, super2Id],
+      );
+      const before = (await me(asSuperadmin2).expect(200)).body as Body;
+
+      const res = await rename(asSuperadmin2, { name: '  Root Baru  ' }).expect(
+        200,
+      );
+      expect((res.body as Body).data).toEqual({
+        ...before.data,
+        name: 'Root Baru',
+      });
+      expect(Object.keys((res.body as Body).data).sort()).toEqual(
+        ['id', 'name', 'email', 'role'].sort(),
+      );
+      expect(((await me(asSuperadmin2).expect(200)).body as Body).data).toEqual(
+        (res.body as Body).data,
+      );
+      // The old token still works, and the other superadmin is untouched.
+      expect(
+        ((await me(asSuperadmin).expect(200)).body as Body).data.name,
+      ).toBe('Root');
+      const detail = (
+        (
+          await http()
+            .get(`/api/v1/admin/manual-orders/${order.id}`)
+            .set(asSuperadmin)
+            .expect(200)
+        ).body as Body
+      ).data;
+      expect(detail.handled_by).toEqual({ id: super2Id, name: 'Root Baru' });
+    });
+
+    it.each([[''], ['   '], ['x'.repeat(101)], [123]])(
+      'rejects name %p with 400',
+      async (name) => {
+        await rename(asSuperadmin2, { name }).expect(400);
+      },
+    );
+
+    it('accepts exactly 100 characters and rejects a missing name', async () => {
+      await rename(asSuperadmin2, { name: 'y'.repeat(100) }).expect(200);
+      await rename(asSuperadmin2, {}).expect(400);
+      await rename(asSuperadmin2, { name: 'Root Baru' }).expect(200);
+    });
+
+    it('rejects other fields; id, email and role never change', async () => {
+      for (const extra of [
+        { id: adminUserId },
+        { email: 'hijack@example.com' },
+        { role: 'admin' },
+      ]) {
+        await rename(asSuperadmin2, { name: 'Hijack', ...extra }).expect(400);
+      }
+      const [row] = await dataSource.query<
+        { name: string; email: string; role: string }[]
+      >(`SELECT name, email, role FROM users WHERE id = $1`, [super2Id]);
+      expect(row).toEqual({
+        name: 'Root Baru',
+        email: 'root2.manual-order.e2e@example.com',
+        role: 'superadmin',
+      });
+      const [admin] = await dataSource.query<{ name: string }[]>(
+        `SELECT name FROM users WHERE id = $1`,
+        [adminUserId],
+      );
+      expect(admin.name).toBe('Admin Budi');
+    });
+
+    it('is superadmin-only', async () => {
+      await me(asAdmin).expect(403);
+      await rename(asAdmin, { name: 'Budi' }).expect(403);
+      const affToken = await login(
+        'aff.manual-order.e2e@example.com',
+        'secret-password',
+      );
+      const asAff = { Authorization: `Bearer ${affToken}` };
+      await me(asAff).expect(403);
+      await rename(asAff, { name: 'Aff' }).expect(403);
+      await http().patch('/api/v1/admin/me').send({ name: 'x' }).expect(401);
+    });
+  });
 });

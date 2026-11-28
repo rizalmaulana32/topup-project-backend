@@ -32,6 +32,8 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Request } from 'express';
+import { UsersService } from '../users/users.service';
+import { UpdateMeDto } from './dto/update-me.dto';
 import { toJakartaTime, toXlsxFile } from '../common/utils/xlsx.util';
 import {
   AffiliatesService,
@@ -130,7 +132,36 @@ export class AdminController {
     private readonly coinSendGuard: CoinSendGuard,
     private readonly coinSendDetailService: CoinSendDetailService,
     private readonly manualPaymentMethods: ManualPaymentMethodsService,
+    private readonly usersService: UsersService,
   ) {}
+
+  @Get('me')
+  @ApiOperation({
+    summary:
+      "The caller's own account { id, name, email, role } - same shape as login's user, so a client can pick up a name changed on another device without logging in again.",
+  })
+  async getMe(@Req() request: Request & { user: AuthenticatedUser }) {
+    return { success: true, data: await this.me(request.user.id) };
+  }
+
+  @Patch('me')
+  @ApiOperation({
+    summary:
+      "Change the caller's own name (trimmed, 1-100 characters); only the account in the token, nothing else. Returns { id, name, email, role } like login's user. Manual orders show the new name as handled_by right away (it is joined, not copied); tokens stay valid (the name is not in the JWT).",
+  })
+  async updateMe(
+    @Body() dto: UpdateMeDto,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    await this.usersService.updateAccount(request.user.id, { name: dto.name });
+    return { success: true, data: await this.me(request.user.id) };
+  }
+
+  private async me(id: string) {
+    const user = await this.usersService.findByIdOrFail(id);
+    if (!user) throw new NotFoundException('User not found');
+    return { id: user.id, name: user.name, email: user.email, role: user.role };
+  }
 
   @Get('affiliates')
   @ApiOperation({

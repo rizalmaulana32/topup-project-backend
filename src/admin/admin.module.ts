@@ -1,3 +1,4 @@
+import { UsersModule } from '../users/users.module';
 import { Module } from '@nestjs/common';
 import { AffiliatesModule } from '../affiliates/affiliates.module';
 import { AuthModule } from '../auth/auth.module';
@@ -18,6 +19,7 @@ import { CoinSendDetailService } from './coin-send-detail.service';
     SettingsModule,
     TransactionsModule,
     AuthModule,
+    UsersModule,
     ContactModule,
     ProviderModule,
     LinkQuModule,
