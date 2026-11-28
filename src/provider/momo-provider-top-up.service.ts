@@ -158,14 +158,6 @@ export class MomoProviderTopUpService implements ProviderTopUpPort {
 
     const body = (await response.json()) as MomoResponse<T>;
 
-    if (body.code === 0 && body.data === null) {
-      // "OK" without data: for transfer-coin the coin may well have gone
-      // out, so this must not read as a rejection (which lets a manual order
-      // be approved, and sent, again) - injectCoin reports it as unknown.
-      throw new BadGatewayException(
-        `MomoLive ${path} replied code 0 without data`,
-      );
-    }
     if (body.code !== 0) {
       // Per the doc, MomoLive labels every business-level rejection
       // (wrong user_id, insufficient balance, etc.) as "code": 400 - this
@@ -180,6 +172,14 @@ export class MomoProviderTopUpService implements ProviderTopUpPort {
       );
     }
 
+    if (body.data === null) {
+      // "OK" without data: for transfer-coin the coin may well have gone
+      // out, so this must not read as a rejection (which lets a manual order
+      // be approved, and sent, again) - injectCoin reports it as unknown.
+      throw new BadGatewayException(
+        `MomoLive ${path} replied code 0 without data`,
+      );
+    }
     return body.data;
   }
 }
