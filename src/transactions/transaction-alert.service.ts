@@ -3,10 +3,11 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Transaction } from './entities/transaction.entity';
-import { formatSuccessAlert } from './transaction-alert.format';
+import { AlertKind, formatTransactionAlert } from './transaction-alert.format';
 
 /**
- * Best-effort Telegram alert for a successful transaction. Never throws and
+ * Best-effort Telegram alert when a transaction is created and when it
+ * succeeds (coin delivered). Never throws and
  * never blocks the caller. The bot token is part of the request URL, so the
  * URL and raw errors are never logged - only a status code or error name.
  */
@@ -34,25 +35,30 @@ export class TransactionAlertService {
   }
 
   /** Fire-and-forget: returns immediately, never throws. */
-  transactionSucceeded(id: string): void {
-    try {
-      void this.send(id).catch((err: unknown) =>
-        this.logger.warn(`Telegram alert for ${id} failed: ${errName(err)}`),
-      );
-    } catch (err) {
-      this.logger.warn(`Telegram alert for ${id} failed: ${errName(err)}`);
-    }
+  transactionCreated(id: string): void {
+    this.notify(id, 'created');
   }
 
-  /** Internal: used by transactionSucceeded and tests. */
-  async send(id: string): Promise<void> {
+  /** Fire-and-forget: returns immediately, never throws. */
+  transactionSucceeded(id: string): void {
+    this.notify(id, 'succeeded');
+  }
+
+  private notify(id: string, kind: AlertKind): void {
+    void this.send(id, kind).catch((err: unknown) =>
+      this.logger.warn(`Telegram alert for ${id} failed: ${errName(err)}`),
+    );
+  }
+
+  /** Internal: used by transactionCreated/transactionSucceeded and tests. */
+  async send(id: string, kind: AlertKind): Promise<void> {
     if (!this.token || this.chatIds.length === 0) return;
     const t = await this.repo.findOne({
       where: { id },
       relations: { handler: true },
     });
     if (!t) return;
-    const text = formatSuccessAlert(t);
+    const text = formatTransactionAlert(t, kind);
     const url = `https://api.telegram.org/bot${this.token}/sendMessage`;
     const results = await Promise.allSettled(
       this.chatIds.map(async (chat_id) => {

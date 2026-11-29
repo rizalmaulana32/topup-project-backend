@@ -84,3 +84,37 @@ describe('TransactionsService.markProviderResult', () => {
     expect(transactionSucceeded).not.toHaveBeenCalled();
   });
 });
+
+describe('TransactionsService.attachLinkQuReference', () => {
+  it('sends the "created" alert after saving the invoice reference', async () => {
+    const update = jest.fn().mockResolvedValue({ affected: 1 });
+    const transactionCreated = jest.fn();
+    const service = new TransactionsService(
+      { update } as unknown as Repository<Transaction>,
+      { transactionCreated } as unknown as TransactionAlertService,
+    );
+
+    await service.attachLinkQuReference('TRX-1', '800');
+
+    expect(update).toHaveBeenCalledWith('TRX-1', { linkQuReference: '800' });
+    expect(transactionCreated).toHaveBeenCalledTimes(1);
+    expect(transactionCreated).toHaveBeenCalledWith('TRX-1');
+    expect(update.mock.invocationCallOrder[0]).toBeLessThan(
+      transactionCreated.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('no alert when saving the reference fails', async () => {
+    const update = jest.fn().mockRejectedValue(new Error('db down'));
+    const transactionCreated = jest.fn();
+    const service = new TransactionsService(
+      { update } as unknown as Repository<Transaction>,
+      { transactionCreated } as unknown as TransactionAlertService,
+    );
+
+    await expect(service.attachLinkQuReference('TRX-1', '800')).rejects.toThrow(
+      'db down',
+    );
+    expect(transactionCreated).not.toHaveBeenCalled();
+  });
+});

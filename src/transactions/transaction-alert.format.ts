@@ -40,13 +40,27 @@ const wib = (d: Date) =>
     })
     .replace(', ', ' ');
 
-export function formatSuccessAlert(t: Transaction): string {
+/** created = checkout finished (LinkQu invoice ready / manual order saved); succeeded = coin delivered. */
+export type AlertKind = 'created' | 'succeeded';
+
+const TITLE: Record<AlertKind, string> = {
+  created: '🆕 <b>Transaksi Dibuat</b>',
+  succeeded: '✅ <b>Transaksi Berhasil</b>',
+};
+
+export function formatTransactionAlert(
+  t: Transaction,
+  kind: AlertKind,
+): string {
   const manual = isManualPaymentMethod(t.paymentMethod);
   const coin =
     t.coinAmount ??
     Number(t.product?.coinAmount ?? 0) + Number(t.product?.bonusCoin ?? 0);
   const bonus = t.bonusCoin ?? t.product?.bonusCoin ?? 0;
-  const when = t.completedAt ?? t.paidAt ?? t.createdAt;
+  const when =
+    kind === 'created'
+      ? t.createdAt
+      : (t.completedAt ?? t.paidAt ?? t.createdAt);
 
   const rows: [string, string][] = [
     ['ID', t.id],
@@ -66,9 +80,11 @@ export function formatSuccessAlert(t: Transaction): string {
       manual ? methodText(t) : `LinkQu · ref ${t.linkQuReference ?? '-'}`,
     ],
   ];
-  if (manual) rows.push(['Diproses', t.handler?.name ?? '-']);
+  if (manual && kind === 'succeeded') {
+    rows.push(['Diproses', t.handler?.name ?? '-']);
+  }
   rows.push(['Referral', t.referralCode ?? '-']);
 
   const body = rows.map(([k, v]) => k.padEnd(10) + v).join('\n');
-  return `✅ <b>Transaksi Berhasil</b> · ${manual ? 'Manual' : 'LinkQu'}\n<pre>\n${esc(body)}\n</pre>`;
+  return `${TITLE[kind]} · ${manual ? 'Manual' : 'LinkQu'}\n<pre>\n${esc(body)}\n</pre>`;
 }

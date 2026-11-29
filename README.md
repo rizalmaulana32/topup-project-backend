@@ -45,14 +45,14 @@ Once it's running, there's also a live interactive API explorer at **`http://loc
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Optional — sends a notification email on every contact form submission. If left unset, submissions are still stored, just no email goes out (logged instead). |
 | `SUPPORT_NOTIFICATION_EMAIL` | Optional — where contact form notifications are sent. No address, no email (submissions are still stored either way). |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | Optional — Firebase service account for push notifications to the admin mobile app (see below). If unset or invalid, the app logs one warning at startup and skips every push. |
-| `TX_BOT_TOKEN`, `TX_BOT_CHAT_IDS` | Optional — Telegram bot token and comma-separated chat IDs for successful-transaction alerts (see below). Either one empty = alerts off. |
+| `TX_BOT_TOKEN`, `TX_BOT_CHAT_IDS` | Optional — Telegram bot token and comma-separated chat IDs for transaction alerts (created + successful) (see below). Either one empty = alerts off. |
 | `PORT`, `NODE_ENV` | Standard stuff |
 
 `.env` is gitignored — never commit real keys.
 
 ### Bot Telegram transaksi
 
-Every time coins are successfully delivered (`markProviderResult` with success, for both LinkQu payments and approved manual orders), the backend sends one Telegram message to each chat in `TX_BOT_CHAT_IDS`: transaction ID, time (WIB), Momo ID, amount, coins and bonus, payment method (manual orders include the payment snapshot and handler). It's fire-and-forget — a Telegram failure is logged (never the token) and never affects the transaction. Leave `TX_BOT_TOKEN` or `TX_BOT_CHAT_IDS` empty to turn it off.
+The backend sends one Telegram message to each chat in `TX_BOT_CHAT_IDS` twice per transaction: **🆕 Transaksi Dibuat** when a checkout finishes (LinkQu: after the invoice reference is saved in `attachLinkQuReference`; manual: after `checkout-manual` saves the order) and **✅ Transaksi Berhasil** when coins are delivered (`markProviderResult` with success, for both LinkQu payments and approved manual orders). Each message has the transaction ID, time (WIB), Momo ID, amount, coins and bonus, and payment method (manual orders include the payment snapshot; the success message also names the handler). An abandoned checkout only ever gets the first message. It's fire-and-forget — a Telegram failure is logged (never the token) and never affects the transaction. Leave `TX_BOT_TOKEN` or `TX_BOT_CHAT_IDS` empty to turn it off.
 
 ### Push notifications (FCM)
 

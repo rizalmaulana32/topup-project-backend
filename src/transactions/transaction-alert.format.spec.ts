@@ -1,5 +1,5 @@
 import { PaymentMethod, Transaction } from './entities/transaction.entity';
-import { formatSuccessAlert } from './transaction-alert.format';
+import { formatTransactionAlert } from './transaction-alert.format';
 
 const make = (over: Partial<Transaction> = {}) =>
   ({
@@ -22,9 +22,11 @@ const make = (over: Partial<Transaction> = {}) =>
     ...over,
   }) as Transaction;
 
-describe('formatSuccessAlert', () => {
+const succeeded = (t: Transaction) => formatTransactionAlert(t, 'succeeded');
+
+describe('formatTransactionAlert: succeeded', () => {
   it('LinkQu: all rows, WIB time, Rupiah and coin in id-ID', () => {
-    const out = formatSuccessAlert(
+    const out = succeeded(
       make({
         linkQuReference: '800',
         targetZoneId: '5566',
@@ -42,7 +44,7 @@ describe('formatSuccessAlert', () => {
   });
 
   it('Manual bank: method from the snapshot, unique code, handler', () => {
-    const out = formatSuccessAlert(
+    const out = succeeded(
       make({
         paymentMethod: PaymentMethod.MANUAL_TRANSFER,
         uniqueCode: 37,
@@ -64,14 +66,12 @@ describe('formatSuccessAlert', () => {
   });
 
   it('Manual qris without snapshot falls back to the payment_method label', () => {
-    const out = formatSuccessAlert(
-      make({ paymentMethod: PaymentMethod.MANUAL_QRIS }),
-    );
+    const out = succeeded(make({ paymentMethod: PaymentMethod.MANUAL_QRIS }));
     expect(out).toContain('Metode    QRIS Manual');
   });
 
   it('escapes HTML in every value', () => {
-    const out = formatSuccessAlert(
+    const out = succeeded(
       make({
         paymentMethod: PaymentMethod.MANUAL_TRANSFER,
         manualPaymentSnapshot: {
@@ -88,7 +88,7 @@ describe('formatSuccessAlert', () => {
   });
 
   it('missing optionals show "-" and old products give the coin', () => {
-    const out = formatSuccessAlert(
+    const out = succeeded(
       make({
         coinAmount: null,
         bonusCoin: null,
@@ -102,5 +102,42 @@ describe('formatSuccessAlert', () => {
     expect(out).toContain('Koin      110 (bonus 10)');
     expect(out).toContain('LinkQu · ref -');
     expect(out).toContain('Referral  -');
+  });
+});
+
+describe('formatTransactionAlert: created', () => {
+  it('LinkQu: "Transaksi Dibuat" title, checkout time, invoice ref', () => {
+    const out = formatTransactionAlert(
+      make({ linkQuReference: '800', completedAt: null }),
+      'created',
+    );
+    expect(out).toMatch(/^🆕 <b>Transaksi Dibuat<\/b> · LinkQu\n/);
+    expect(out).toContain('Waktu     29/11/2026 14.00 WIB');
+    expect(out).toContain('Metode    LinkQu · ref 800');
+    expect(out).not.toContain('Berhasil');
+  });
+
+  it('Manual: method and unique code, no "Diproses" row yet', () => {
+    const out = formatTransactionAlert(
+      make({
+        paymentMethod: PaymentMethod.MANUAL_QRIS,
+        uniqueCode: 5,
+        grossAmount: '25005.00',
+        completedAt: null,
+        manualPaymentSnapshot: {
+          method_id: 'm1',
+          type: 'qris',
+          name: 'QRIS YAY',
+          account_number: null,
+          account_holder: null,
+          image_url: null,
+        },
+      }),
+      'created',
+    );
+    expect(out).toContain('· Manual');
+    expect(out).toContain('Nominal   Rp 25.005 (kode unik 5)');
+    expect(out).toContain('Metode    QRIS Manual · QRIS YAY');
+    expect(out).not.toContain('Diproses');
   });
 });

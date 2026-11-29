@@ -51,6 +51,7 @@ export class TransactionsService {
     );
   }
 
+  /** Last step of a LinkQu checkout (invoice created), so it also sends the "Transaksi Dibuat" alert. */
   async attachLinkQuReference(
     transactionId: string,
     linkQuReference: string,
@@ -58,6 +59,7 @@ export class TransactionsService {
     await this.transactionRepository.update(transactionId, {
       linkQuReference,
     });
+    this.alerts.transactionCreated(transactionId);
   }
 
   async findByLinkQuReference(

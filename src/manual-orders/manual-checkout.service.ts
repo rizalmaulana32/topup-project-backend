@@ -20,6 +20,7 @@ import {
   PAYMENT_METHOD_OF,
 } from '../settings/manual-payment-methods.service';
 import { SettingsService } from '../settings/settings.service';
+import { TransactionAlertService } from '../transactions/transaction-alert.service';
 import { TopupService } from '../topup/topup.service';
 import {
   PaymentMethod,
@@ -65,6 +66,7 @@ export class ManualCheckoutService {
     private readonly topupService: TopupService,
     private readonly notificationsService: NotificationsService,
     private readonly manualPaymentMethods: ManualPaymentMethodsService,
+    private readonly alerts: TransactionAlertService,
   ) {}
 
   async checkout(dto: CheckoutManualDto) {
@@ -176,6 +178,9 @@ export class ManualCheckoutService {
         createdAt: () => 'clock_timestamp()',
       });
     });
+
+    // After the commit above, so the alert reads the saved order.
+    this.alerts.transactionCreated(order.id);
 
     return {
       transaction_id: order.id,

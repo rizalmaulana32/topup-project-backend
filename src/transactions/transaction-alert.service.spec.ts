@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { TransactionAlertService } from './transaction-alert.service';
-import { formatSuccessAlert } from './transaction-alert.format';
+import { formatTransactionAlert } from './transaction-alert.format';
 import { PaymentMethod } from './entities/transaction.entity';
 
 const TOKEN = 'SECRET:token123';
@@ -39,13 +39,13 @@ describe('TransactionAlertService', () => {
       TX_BOT_TOKEN: TOKEN,
       TX_BOT_CHAT_IDS: '111, -222',
     });
-    await svc.send('trx-1');
+    await svc.send('trx-1', 'succeeded');
     expect(repo.findOne).toHaveBeenCalledWith({
       where: { id: 'trx-1' },
       relations: { handler: true },
     });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
-    const text = formatSuccessAlert(trx as never);
+    const text = formatTransactionAlert(trx as never, 'succeeded');
     const bodies = (fetchSpy.mock.calls as [string, { body: string }][]).map(
       ([url, init]) => {
         expect(String(url)).toMatch(/\/sendMessage$/);
@@ -78,7 +78,7 @@ describe('TransactionAlertService', () => {
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('Telegram transaction alerts are disabled'),
       );
-      await svc.send('trx-1');
+      await svc.send('trx-1', 'succeeded');
       svc.transactionSucceeded('trx-1');
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(repo.findOne).not.toHaveBeenCalled();
@@ -88,12 +88,23 @@ describe('TransactionAlertService', () => {
   it('never throws when Telegram fails, and never logs the token', async () => {
     const { svc } = build({ TX_BOT_TOKEN: TOKEN, TX_BOT_CHAT_IDS: '111' });
     fetchSpy.mockRejectedValueOnce(new Error(`boom ${TOKEN}`));
-    await expect(svc.send('trx-1')).resolves.toBeUndefined();
+    await expect(svc.send('trx-1', 'succeeded')).resolves.toBeUndefined();
     fetchSpy.mockResolvedValueOnce({ ok: false, status: 401 });
-    await expect(svc.send('trx-1')).resolves.toBeUndefined();
+    await expect(svc.send('trx-1', 'succeeded')).resolves.toBeUndefined();
     expect(warnSpy).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(TOKEN);
     expect(JSON.stringify(warnSpy.mock.calls)).toContain('401');
+  });
+
+  it('transactionCreated sends the "Transaksi Dibuat" message in the background', async () => {
+    const { svc } = build({ TX_BOT_TOKEN: TOKEN, TX_BOT_CHAT_IDS: '111' });
+    svc.transactionCreated('trx-1');
+    await new Promise((r) => setImmediate(r));
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [, init] = fetchSpy.mock.calls[0] as [string, { body: string }];
+    expect((JSON.parse(init.body) as { text: string }).text).toBe(
+      formatTransactionAlert(trx as never, 'created'),
+    );
   });
 
   it('skips an id that no longer exists', async () => {
@@ -101,7 +112,7 @@ describe('TransactionAlertService', () => {
       { TX_BOT_TOKEN: TOKEN, TX_BOT_CHAT_IDS: '111' },
       null,
     );
-    await svc.send('gone');
+    await svc.send('gone', 'succeeded');
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
