@@ -9,6 +9,7 @@ import {
   ProviderStatus,
   Transaction,
 } from './entities/transaction.entity';
+import { TransactionAlertService } from './transaction-alert.service';
 
 interface CreatePendingCustomAmountTransactionParams {
   grossAmount: string;
@@ -25,6 +26,7 @@ export class TransactionsService {
   constructor(
     @InjectRepository(Transaction)
     private readonly transactionRepository: Repository<Transaction>,
+    private readonly alerts: TransactionAlertService,
   ) {}
 
   async createPendingCustomAmount(
@@ -210,6 +212,7 @@ export class TransactionsService {
       providerResponse: result.response,
       completedAt: new Date(),
     });
+    if (result.success) this.alerts.transactionSucceeded(transactionId);
   }
 
   async setProviderFee(
