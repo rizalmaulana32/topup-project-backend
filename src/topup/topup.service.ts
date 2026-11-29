@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpStatus,
   Inject,
   Injectable,
   Logger,
@@ -17,6 +18,7 @@ import { BonusTiersService } from '../bonus-tiers/bonus-tiers.service';
 import { PlatformService } from '../platform/platform.service';
 import { SettingsService } from '../settings/settings.service';
 import { PaymentMode } from '../settings/entities/platform-settings.entity';
+import { codedError } from '../common/coded-error.util';
 import {
   ManualPaymentMethodsService,
   toPublicManualMethod,
@@ -190,6 +192,14 @@ export class TopupService {
    */
   async checkoutCustomAmount(dto: CheckoutCustomAmountDto) {
     const settings = await this.settingsService.get();
+    // Only one way to pay at a time: manual mode turns LinkQu checkout off.
+    if (settings.paymentMode === PaymentMode.MANUAL) {
+      throw codedError(
+        HttpStatus.BAD_REQUEST,
+        'LINKQU_DISABLED',
+        'LinkQu checkout is off while payment_mode is manual',
+      );
+    }
     const { coinAmount, bonusCoin, extraCoin, costBasis } =
       calculateCustomAmountPricing(
         dto.amount,

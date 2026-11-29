@@ -103,7 +103,7 @@ export class TopupController {
   @Post('checkout-custom')
   @ApiOperation({
     summary:
-      'Start a purchase with a customer-typed rupiah nominal (`amount`, minimum Rp 10,000) - the only checkout since fixed products were removed - never send coin directly, the backend computes it. Coin payout = amount (1:1) plus the matching active bonus tier % (managed via /admin/bonus-tiers, floored to a whole coin) plus an extra 0.7% of the amount only when custom_amount_extra_coin_enabled is on (off by default; see custom-amount-pricing.util.ts), minus the admin-configured custom_amount_margin_rate (0% by default). Response includes coin_amount (final total, what gets sent once LinkQu confirms payment), bonus_coin (tier bonus) and extra_coin (the 0.7%) separately.',
+      'Start a purchase with a customer-typed rupiah nominal (`amount`, minimum Rp 10,000) - the only checkout since fixed products were removed - never send coin directly, the backend computes it. Coin payout = amount (1:1) plus the matching active bonus tier % (managed via /admin/bonus-tiers, floored to a whole coin) plus an extra 0.7% of the amount only when custom_amount_extra_coin_enabled is on (off by default; see custom-amount-pricing.util.ts), minus the admin-configured custom_amount_margin_rate (0% by default). Response includes coin_amount (final total, what gets sent once LinkQu confirms payment), bonus_coin (tier bonus) and extra_coin (the 0.7%) separately. 400 LINKQU_DISABLED while payment_mode is manual.',
   })
   async checkoutCustomAmount(@Body() dto: CheckoutCustomAmountDto) {
     const data = await this.topupService.checkoutCustomAmount(dto);

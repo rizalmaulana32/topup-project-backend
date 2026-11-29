@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   NotFoundException,
 } from '@nestjs/common';
 import type { ProviderTopUpPort } from '../provider/provider-top-up.port';
@@ -453,6 +454,24 @@ describe('TopupService', () => {
   });
 
   describe('checkoutCustomAmount', () => {
+    it('refuses with LINKQU_DISABLED while payment_mode is manual, before creating anything', async () => {
+      settingsService.get.mockResolvedValue({
+        customAmountMarginRate: '0',
+        customerDiscountRate: '0',
+        paymentMode: PaymentMode.MANUAL,
+      });
+
+      const err = await service
+        .checkoutCustomAmount({ amount: 25000, target_user_id: '1' })
+        .catch((e: HttpException) => e);
+      expect((err as HttpException).getResponse()).toMatchObject({
+        code: 'LINKQU_DISABLED',
+      });
+      expect(
+        transactionsService.createPendingCustomAmount,
+      ).not.toHaveBeenCalled();
+      expect(linkQuService.createInvoice).not.toHaveBeenCalled();
+    });
     it('refuses checkout when the same coin amount was just sent to that ID', async () => {
       hasRecentSendMock.mockResolvedValue(true);
 

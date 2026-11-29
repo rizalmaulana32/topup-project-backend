@@ -108,7 +108,7 @@ Manual payment (QRIS, bank transfer or e-wallet, see manual payment methods belo
 | `POST` | `/topup/transactions/:id/cancel` | Body `{ payment_token }`, 10/min per IP, `200`. Only unconfirmed, within 10 minutes. `409 ORDER_NOT_CANCELLABLE` |
 | `GET` | `/topup/transactions/:id` | Also returns `payment_method`, `customer_confirmed_at`, `unique_code`, `reject_reason`, `manual_payment` (null for LinkQu and for old orders it couldn't be filled in for); for manual orders `expired_at` = created + 10 min and an unconfirmed order past it already reads `expired` |
 
-Unconfirmed manual orders flip to `expired` after 10 minutes (cron every minute); confirmed ones never expire. `payment_mode` only decides `/topup/config` and `checkout-manual`: `checkout-custom`, `/topup/estimate` and the LinkQu webhook behave the same in both modes, and orders already running finish after a switch.
+Unconfirmed manual orders flip to `expired` after 10 minutes (cron every minute); confirmed ones never expire. `payment_mode` allows one way to pay at a time: `linkqu` refuses `checkout-manual` (`400 MANUAL_METHOD_DISABLED`), `manual` refuses `checkout-custom` (`400 LINKQU_DISABLED`). `/topup/estimate` and the LinkQu webhook behave the same in both modes, and orders already running finish after a switch.
 
 ### Contact (public, no login needed)
 

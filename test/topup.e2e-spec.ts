@@ -124,22 +124,30 @@ describe('Topup (e2e)', () => {
       .expect(404);
   });
 
-  it('ignores payment_mode manual: checkout-custom and the webhook still work', async () => {
+  it('payment_mode manual turns checkout-custom off; a LinkQu order started before the switch still finishes via the webhook', async () => {
     const setMode = (mode: string) =>
       transactionRepository.query(
         `INSERT INTO platform_settings (id, payment_mode) VALUES (1, $1)
          ON CONFLICT (id) DO UPDATE SET payment_mode = EXCLUDED.payment_mode`,
         [mode],
       );
+    await setMode('linkqu');
+    const checkoutResponse = await request(app.getHttpServer())
+      .post('/api/v1/topup/checkout-custom')
+      .send({ amount: 21000, target_user_id: '11223345' })
+      .expect(201);
+    const { transaction_id } = (
+      checkoutResponse.body as { data: { transaction_id: string } }
+    ).data;
+
     await setMode('manual');
     try {
-      const checkoutResponse = await request(app.getHttpServer())
+      const refused = await request(app.getHttpServer())
         .post('/api/v1/topup/checkout-custom')
-        .send({ amount: 21000, target_user_id: '11223345' })
-        .expect(201);
-      const { transaction_id } = (
-        checkoutResponse.body as { data: { transaction_id: string } }
-      ).data;
+        .send({ amount: 21000, target_user_id: '11223346' })
+        .expect(400);
+      expect((refused.body as { code: string }).code).toBe('LINKQU_DISABLED');
+
       await request(app.getHttpServer())
         .post('/api/v1/webhooks/linkqu/payment')
         .send({
