@@ -63,4 +63,12 @@ export class UpdateSettingsDto {
   @IsOptional()
   @IsEnum(PaymentMode)
   payment_mode?: PaymentMode;
+
+  /** Normalized by the controller: spaces, '-', '+' out, 0 -> 62; else 400 INVALID_WHATSAPP_NUMBER. Cannot be cleared. */
+  @IsOptional()
+  cs_whatsapp_number?: string;
+
+  /** Same rules as cs_whatsapp_number. */
+  @IsOptional()
+  approval_whatsapp_number?: string;
 }

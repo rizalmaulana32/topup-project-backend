@@ -52,6 +52,9 @@ export class SettingsService {
     adminBankName?: string;
     adminAccountNumber?: string;
     adminAccountHolder?: string;
+    /** Already normalized (parseWhatsappNumber). */
+    csWhatsappNumber?: string;
+    approvalWhatsappNumber?: string;
   }): Promise<PlatformSettings> {
     const current = await this.get();
 
@@ -87,6 +90,12 @@ export class SettingsService {
     }
     if (params.adminAccountHolder !== undefined) {
       current.adminAccountHolder = params.adminAccountHolder;
+    }
+    if (params.csWhatsappNumber !== undefined) {
+      current.csWhatsappNumber = params.csWhatsappNumber;
+    }
+    if (params.approvalWhatsappNumber !== undefined) {
+      current.approvalWhatsappNumber = params.approvalWhatsappNumber;
     }
     return this.settingsRepository.save(current);
   }

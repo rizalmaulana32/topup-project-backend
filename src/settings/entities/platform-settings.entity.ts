@@ -1,4 +1,5 @@
 import { Column, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
+import { DEFAULT_WHATSAPP_NUMBER } from '../whatsapp-number';
 
 export enum PaymentMode {
   LINKQU = 'linkqu',
@@ -160,6 +161,24 @@ export class PlatformSettings {
     default: PaymentMode.LINKQU,
   })
   paymentMode: PaymentMode;
+
+  /** Normalized 62... (whatsapp-number.ts). Footer, Kontak, Refund, forgot password. */
+  @Column({
+    name: 'cs_whatsapp_number',
+    type: 'varchar',
+    length: 20,
+    default: DEFAULT_WHATSAPP_NUMBER,
+  })
+  csWhatsappNumber: string;
+
+  /** Normalized 62... The WhatsApp button for a pending affiliate. */
+  @Column({
+    name: 'approval_whatsapp_number',
+    type: 'varchar',
+    length: 20,
+    default: DEFAULT_WHATSAPP_NUMBER,
+  })
+  approvalWhatsappNumber: string;
 
   @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;

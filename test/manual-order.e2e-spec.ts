@@ -2117,4 +2117,95 @@ describe('Manual orders (e2e)', () => {
       await http().patch('/api/v1/admin/me').send({ name: 'x' }).expect(401);
     });
   });
+
+  describe('WhatsApp numbers in settings', () => {
+    const settings = (headers: Record<string, string>) =>
+      http().get('/api/v1/admin/settings').set(headers);
+    const patchSettings = (
+      headers: Record<string, string>,
+      body: Record<string, unknown>,
+    ) => http().patch('/api/v1/admin/settings').set(headers).send(body);
+    const numbers = (data: Record<string, unknown>) => ({
+      cs: data.cs_whatsapp_number,
+      approval: data.approval_whatsapp_number,
+    });
+
+    it('starts at the number the apps hardcoded (migration default)', async () => {
+      const [row] = await dataSource.query<
+        { cs_whatsapp_number: string; approval_whatsapp_number: string }[]
+      >(
+        `SELECT cs_whatsapp_number, approval_whatsapp_number FROM platform_settings WHERE id = 1`,
+      );
+      expect(row).toEqual({
+        cs_whatsapp_number: '6281246273403',
+        approval_whatsapp_number: '6281246273403',
+      });
+      const data = ((await settings(asSuperadmin).expect(200)).body as Body)
+        .data;
+      expect(numbers(data)).toEqual({
+        cs: '6281246273403',
+        approval: '6281246273403',
+      });
+    });
+
+    it('normalizes, changes only the fields sent, and shows them in /topup/config', async () => {
+      const before = ((await settings(asSuperadmin).expect(200)).body as Body)
+        .data;
+      const res = await patchSettings(asSuperadmin, {
+        cs_whatsapp_number: '0812-1111-2222',
+      }).expect(200);
+      expect(numbers((res.body as Body).data)).toEqual({
+        cs: '6281211112222',
+        approval: '6281246273403',
+      });
+      expect((res.body as Body).data).toEqual({
+        ...before,
+        cs_whatsapp_number: '6281211112222',
+      });
+
+      await patchSettings(asSuperadmin, {
+        approval_whatsapp_number: '+62 813 3333 4444',
+      }).expect(200);
+      const config = (
+        (await http().get('/api/v1/topup/config').expect(200)).body as Body
+      ).data;
+      expect(numbers(config)).toEqual({
+        cs: '6281211112222',
+        approval: '6281333334444',
+      });
+    });
+
+    it.each([
+      ['cs_whatsapp_number', ''],
+      ['cs_whatsapp_number', null],
+      ['cs_whatsapp_number', '0812345'],
+      ['approval_whatsapp_number', '0812abcd5678'],
+      ['approval_whatsapp_number', '62812345678901234'],
+      ['approval_whatsapp_number', 6281246273403],
+    ])(
+      'rejects %s = %p with 400 INVALID_WHATSAPP_NUMBER, changing nothing',
+      async (field, value) => {
+        const before = ((await settings(asSuperadmin).expect(200)).body as Body)
+          .data;
+        const res = await patchSettings(asSuperadmin, {
+          [field]: value,
+          admin_bank_name: 'Changed?',
+        }).expect(400);
+        expect((res.body as ErrorBody).code).toBe('INVALID_WHATSAPP_NUMBER');
+        expect(
+          ((await settings(asSuperadmin).expect(200)).body as Body).data,
+        ).toEqual(before);
+      },
+    );
+
+    it('is superadmin-only to change', async () => {
+      await settings(asAdmin).expect(403);
+      await patchSettings(asAdmin, {
+        cs_whatsapp_number: '081299998888',
+      }).expect(403);
+      const data = ((await settings(asSuperadmin).expect(200)).body as Body)
+        .data;
+      expect(data.cs_whatsapp_number).toBe('6281211112222');
+    });
+  });
 });

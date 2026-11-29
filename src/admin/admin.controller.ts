@@ -32,6 +32,8 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Request } from 'express';
+import { PlatformSettings } from '../settings/entities/platform-settings.entity';
+import { parseWhatsappNumber } from '../settings/whatsapp-number';
 import { UsersService } from '../users/users.service';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { toJakartaTime, toXlsxFile } from '../common/utils/xlsx.util';
@@ -108,6 +110,22 @@ import {
   CreateManualPaymentMethodDto,
   UpdateManualPaymentMethodDto,
 } from './dto/manual-payment-method.dto';
+
+const toSettingsResponse = (settings: PlatformSettings) => ({
+  global_commission_rate: settings.globalCommissionRate,
+  minimum_withdrawal_amount: settings.minimumWithdrawalAmount,
+  custom_amount_margin_rate: settings.customAmountMarginRate,
+  custom_amount_extra_coin_enabled: settings.customAmountExtraCoinEnabled,
+  customer_discount_rate: settings.customerDiscountRate,
+  customer_discount_min_amount: settings.customerDiscountMinAmount,
+  withdrawal_admin_fee: settings.withdrawalAdminFee,
+  admin_bank_name: settings.adminBankName,
+  admin_account_number: settings.adminAccountNumber,
+  admin_account_holder: settings.adminAccountHolder,
+  payment_mode: settings.paymentMode,
+  cs_whatsapp_number: settings.csWhatsappNumber,
+  approval_whatsapp_number: settings.approvalWhatsappNumber,
+});
 
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -495,34 +513,35 @@ export class AdminController {
 
   @Get('settings')
   @ApiOperation({
-    summary: 'View global commission rate + minimum withdrawal amount',
+    summary:
+      'View global settings: commission, withdrawal, custom amount, admin payout bank, payment_mode, cs_whatsapp_number and approval_whatsapp_number',
   })
   async getSettings() {
     const settings = await this.settingsService.get();
     return {
       success: true,
-      data: {
-        global_commission_rate: settings.globalCommissionRate,
-        minimum_withdrawal_amount: settings.minimumWithdrawalAmount,
-        custom_amount_margin_rate: settings.customAmountMarginRate,
-        custom_amount_extra_coin_enabled: settings.customAmountExtraCoinEnabled,
-        customer_discount_rate: settings.customerDiscountRate,
-        customer_discount_min_amount: settings.customerDiscountMinAmount,
-        withdrawal_admin_fee: settings.withdrawalAdminFee,
-        admin_bank_name: settings.adminBankName,
-        admin_account_number: settings.adminAccountNumber,
-        admin_account_holder: settings.adminAccountHolder,
-        payment_mode: settings.paymentMode,
-      },
+      data: toSettingsResponse(settings),
     };
   }
 
   @Patch('settings')
   @ApiOperation({
     summary:
-      'Update global commission rate / minimum withdrawal amount / admin payout bank details / payment_mode (linkqu|manual: which checkout the top-up page offers; checkout-custom itself ignores it). payment_mode manual without an active manual payment method -> 400 NO_ACTIVE_MANUAL_METHOD.',
+      'Update global commission rate / minimum withdrawal amount / admin payout bank details / payment_mode (linkqu|manual: which checkout the top-up page offers; checkout-custom itself ignores it) / cs_whatsapp_number and approval_whatsapp_number (spaces, - and + removed, leading 0 -> 62, must then be 62 + 8-13 digits, else 400 INVALID_WHATSAPP_NUMBER; cannot be cleared; returned normalized). Only the fields sent change. payment_mode manual without an active manual payment method -> 400 NO_ACTIVE_MANUAL_METHOD.',
   })
   async updateSettings(@Body() dto: UpdateSettingsDto) {
+    // Validated before anything is written, so a 400 changes nothing.
+    const csWhatsappNumber =
+      dto.cs_whatsapp_number === undefined
+        ? undefined
+        : parseWhatsappNumber('cs_whatsapp_number', dto.cs_whatsapp_number);
+    const approvalWhatsappNumber =
+      dto.approval_whatsapp_number === undefined
+        ? undefined
+        : parseWhatsappNumber(
+            'approval_whatsapp_number',
+            dto.approval_whatsapp_number,
+          );
     // First, so a 400 NO_ACTIVE_MANUAL_METHOD leaves the other fields alone too.
     if (dto.payment_mode !== undefined) {
       await this.manualPaymentMethods.setPaymentMode(dto.payment_mode);
@@ -538,22 +557,12 @@ export class AdminController {
       adminBankName: dto.admin_bank_name,
       adminAccountNumber: dto.admin_account_number,
       adminAccountHolder: dto.admin_account_holder,
+      csWhatsappNumber,
+      approvalWhatsappNumber,
     });
     return {
       success: true,
-      data: {
-        global_commission_rate: settings.globalCommissionRate,
-        minimum_withdrawal_amount: settings.minimumWithdrawalAmount,
-        custom_amount_margin_rate: settings.customAmountMarginRate,
-        custom_amount_extra_coin_enabled: settings.customAmountExtraCoinEnabled,
-        customer_discount_rate: settings.customerDiscountRate,
-        customer_discount_min_amount: settings.customerDiscountMinAmount,
-        withdrawal_admin_fee: settings.withdrawalAdminFee,
-        admin_bank_name: settings.adminBankName,
-        admin_account_number: settings.adminAccountNumber,
-        admin_account_holder: settings.adminAccountHolder,
-        payment_mode: settings.paymentMode,
-      },
+      data: toSettingsResponse(settings),
     };
   }
 

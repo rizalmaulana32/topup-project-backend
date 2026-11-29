@@ -327,6 +327,8 @@ describe('TopupService', () => {
       settingsService.get.mockResolvedValue({
         customAmountExtraCoinEnabled: true,
         paymentMode: PaymentMode.LINKQU,
+        csWhatsappNumber: '6281111111111',
+        approvalWhatsappNumber: '6282222222222',
       } as any);
 
       await expect(service.getPublicConfig()).resolves.toEqual({
@@ -336,6 +338,8 @@ describe('TopupService', () => {
         payment_mode: 'linkqu',
         manual_payment_methods: [],
         manual_order_expiry_minutes: 10,
+        cs_whatsapp_number: '6281111111111',
+        approval_whatsapp_number: '6282222222222',
       });
       expect(findActiveMethodsMock).not.toHaveBeenCalled();
     });

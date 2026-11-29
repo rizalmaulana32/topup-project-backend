@@ -50,7 +50,7 @@ export class TopupController {
   @Get('config')
   @ApiOperation({
     summary:
-      'Public top-up page config (no auth): whether the 0.7% extra coin is currently on, its rate, and the minimum custom amount - for banners/validation before the customer types a nominal. Use /topup/estimate for actual coin numbers. payment_mode (linkqu|manual: which checkout to show), manual_payment_methods (active methods { id, type qris|bank|ewallet, name, provider, logo_url, account_number, account_holder, image_url } in display order; always [] in linkqu mode), manual_order_expiry_minutes (10).',
+      'Public top-up page config (no auth): whether the 0.7% extra coin is currently on, its rate, and the minimum custom amount - for banners/validation before the customer types a nominal. Use /topup/estimate for actual coin numbers. payment_mode (linkqu|manual: which checkout to show), manual_payment_methods (active methods { id, type qris|bank|ewallet, name, provider, logo_url, account_number, account_holder, image_url } in display order; always [] in linkqu mode), manual_order_expiry_minutes (10), cs_whatsapp_number and approval_whatsapp_number (normalized 62..., for wa.me links: CS everywhere, approval on the pending-affiliate card).',
   })
   async getConfig() {
     const data = await this.topupService.getPublicConfig();
