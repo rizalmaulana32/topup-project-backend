@@ -1,11 +1,14 @@
-import { OmitType, PartialType } from '@nestjs/swagger';
+import { PartialType } from '@nestjs/swagger';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
   Min,
@@ -56,7 +59,15 @@ export class CreateManualPaymentMethodDto {
   sort_order?: number;
 }
 
-/** type can't change. */
+/** Every field optional. A new type needs the new type's fields in the same request (as on create). */
 export class UpdateManualPaymentMethodDto extends PartialType(
-  OmitType(CreateManualPaymentMethodDto, ['type'] as const),
+  CreateManualPaymentMethodDto,
 ) {}
+
+export class ReorderManualPaymentMethodsDto {
+  /** Every not-deleted method id exactly once, in the new display order. */
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsUUID('all', { each: true })
+  ids: string[];
+}

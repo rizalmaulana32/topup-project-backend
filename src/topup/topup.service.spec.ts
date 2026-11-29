@@ -459,7 +459,7 @@ describe('TopupService', () => {
         customAmountMarginRate: '0',
         customerDiscountRate: '0',
         paymentMode: PaymentMode.MANUAL,
-      });
+      } as any);
 
       const err = await service
         .checkoutCustomAmount({ amount: 25000, target_user_id: '1' })

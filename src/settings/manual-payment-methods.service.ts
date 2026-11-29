@@ -32,9 +32,12 @@ export const PAYMENT_METHOD_OF: Record<
   [ManualMethodType.EWALLET]: PaymentMethod.MANUAL_EWALLET,
 };
 
-/** Public URL (works for inactive and deleted methods too); ?v= busts caches when the image changes. */
+/**
+ * Public URL (works for inactive and deleted methods too); ?v= busts caches when the image changes.
+ * qris only: a method changed away from qris keeps its image bytes for old orders' snapshots, unlisted.
+ */
 export const manualMethodImageUrl = (m: ManualPaymentMethod) =>
-  m.imageMimeType
+  m.type === ManualMethodType.QRIS && m.imageMimeType
     ? `/api/v1/topup/manual-payment-methods/${m.id}/image?v=${m.updatedAt.getTime()}`
     : null;
 
@@ -57,7 +60,7 @@ export const toManualMethodResponse = (m: ManualPaymentMethod) => ({
   logo_url: providerLogoUrl(m.provider),
   account_number: m.accountNumber,
   account_holder: m.accountHolder,
-  has_image: m.imageMimeType !== null,
+  has_image: manualMethodImageUrl(m) !== null,
   image_url: manualMethodImageUrl(m),
   is_active: m.isActive,
   sort_order: m.sortOrder,
@@ -86,6 +89,8 @@ const noActiveMethod = () =>
   );
 
 export interface ManualMethodChanges {
+  /** Update only: switching type drops the old type's fields; the new type's come in the same request, as on create. */
+  type?: ManualMethodType;
   /** qris and Bank Lainnya (provider other); other bank/ewallet take the catalog name of provider. */
   name?: string;
   /** bank/ewallet only: a catalog code of the same type. */
@@ -165,6 +170,7 @@ export class ManualPaymentMethodsService {
       const repo = manager.getRepository(ManualPaymentMethod);
       const method = await this.findOrFail(id, repo);
       const wasActive = method.isActive;
+      if (changes.type !== undefined) applyTypeChange(method, changes.type);
       applyIdentity(method, changes);
       if (changes.account_number !== undefined) {
         method.accountNumber = changes.account_number;
@@ -180,6 +186,31 @@ export class ManualPaymentMethodsService {
         await this.assertAnotherActive(manager, id);
       }
       return repo.save(method);
+    });
+  }
+
+  /** ids = every not-deleted method exactly once, in the new display order (sort_order 0..n-1). */
+  async reorder(ids: string[]): Promise<ManualPaymentMethod[]> {
+    return this.locked(async (manager) => {
+      const repo = manager.getRepository(ManualPaymentMethod);
+      const known = new Set(
+        (await repo.find({ select: { id: true } })).map((m) => m.id),
+      );
+      if (
+        ids.length !== known.size ||
+        new Set(ids).size !== ids.length ||
+        !ids.every((id) => known.has(id))
+      ) {
+        throw codedError(
+          HttpStatus.BAD_REQUEST,
+          'METHOD_ORDER_MISMATCH',
+          'ids must list every manual payment method exactly once',
+        );
+      }
+      for (const [i, id] of ids.entries()) {
+        await repo.update(id, { sortOrder: i });
+      }
+      return repo.find({ order: { sortOrder: 'ASC', createdAt: 'ASC' } });
     });
   }
 
@@ -272,6 +303,25 @@ export class ManualPaymentMethodsService {
       throw new NotFoundException(`Manual payment method ${id} not found`);
     }
     return method;
+  }
+}
+
+/**
+ * New type: provider and name are re-chosen (applyIdentity then requires them),
+ * qris drops the account. Leaving qris keeps the image bytes, since old orders'
+ * snapshots link to them; manualMethodImageUrl hides them for other types.
+ */
+export function applyTypeChange(
+  m: ManualPaymentMethod,
+  type: ManualMethodType,
+) {
+  if (type === m.type) return;
+  m.type = type;
+  m.provider = null;
+  m.name = '';
+  if (type === ManualMethodType.QRIS) {
+    m.accountNumber = null;
+    m.accountHolder = null;
   }
 }
 

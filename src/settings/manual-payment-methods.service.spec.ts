@@ -1,6 +1,11 @@
 import { ManualMethodType } from './entities/manual-payment-method.entity';
 import type { ManualPaymentMethod } from './entities/manual-payment-method.entity';
-import { applyIdentity } from './manual-payment-methods.service';
+import {
+  applyIdentity,
+  applyTypeChange,
+  ManualMethodChanges,
+  toManualMethodResponse,
+} from './manual-payment-methods.service';
 
 const bank = (provider: string | null, name: string) =>
   ({ type: ManualMethodType.BANK, provider, name }) as ManualPaymentMethod;
@@ -56,5 +61,118 @@ describe('applyIdentity: Bank Lainnya (provider other)', () => {
     expect(() =>
       applyIdentity(wallet, { provider: 'other', name: 'X' }),
     ).toThrow(/not a ewallet provider/);
+  });
+});
+
+describe('applyTypeChange then applyIdentity (PATCH with a new type)', () => {
+  const method = (over: Partial<ManualPaymentMethod>) =>
+    ({
+      id: 'm1',
+      type: ManualMethodType.BANK,
+      provider: 'bca',
+      name: 'Bank Central Asia (BCA)',
+      accountNumber: '1234567890',
+      accountHolder: 'PT Contoh',
+      imageMimeType: null,
+      updatedAt: new Date(1700000000000),
+      ...over,
+    }) as ManualPaymentMethod;
+  const patch = (m: ManualPaymentMethod, changes: ManualMethodChanges) => {
+    if (changes.type !== undefined) applyTypeChange(m, changes.type);
+    applyIdentity(m, changes);
+    return m;
+  };
+
+  it('bank -> qris: drops the account and provider; name is required', () => {
+    expect(() => patch(method({}), { type: ManualMethodType.QRIS })).toThrow(
+      /name is required/,
+    );
+    const m = patch(method({}), { type: ManualMethodType.QRIS, name: 'QRIS' });
+    expect(m).toMatchObject({
+      type: 'qris',
+      provider: null,
+      name: 'QRIS',
+      accountNumber: null,
+      accountHolder: null,
+    });
+  });
+
+  it('qris -> bank: provider is required, the account stays empty until sent', () => {
+    const qris = () =>
+      method({
+        type: ManualMethodType.QRIS,
+        provider: null,
+        name: 'QRIS',
+        accountNumber: null,
+        accountHolder: null,
+        imageMimeType: 'image/png',
+      });
+    expect(() => patch(qris(), { type: ManualMethodType.BANK })).toThrow(
+      /needs provider/,
+    );
+    const m = patch(qris(), { type: ManualMethodType.BANK, provider: 'bri' });
+    expect(m).toMatchObject({
+      type: 'bank',
+      provider: 'bri',
+      name: 'Bank Rakyat Indonesia (BRI)',
+      accountNumber: null,
+      accountHolder: null,
+    });
+    // The image bytes stay for old orders, but are no longer shown.
+    expect(m.imageMimeType).toBe('image/png');
+    expect(toManualMethodResponse(m)).toMatchObject({
+      has_image: false,
+      image_url: null,
+    });
+  });
+
+  it('qris -> bank with provider other: the typed name is used', () => {
+    const m = patch(
+      method({ type: ManualMethodType.QRIS, provider: null, name: 'QRIS' }),
+      { type: ManualMethodType.BANK, provider: 'other', name: ' Bank Sumut ' },
+    );
+    expect(m).toMatchObject({ provider: 'other', name: 'Bank Sumut' });
+  });
+
+  it('bank -> ewallet: a bank provider is rejected, dana is taken and the account kept', () => {
+    expect(() =>
+      patch(method({}), { type: ManualMethodType.EWALLET, provider: 'bca' }),
+    ).toThrow(/not a ewallet provider/);
+    const m = patch(method({}), {
+      type: ManualMethodType.EWALLET,
+      provider: 'dana',
+    });
+    expect(m).toMatchObject({
+      type: 'ewallet',
+      provider: 'dana',
+      name: 'DANA',
+      accountNumber: '1234567890',
+      accountHolder: 'PT Contoh',
+    });
+  });
+
+  it('the same type changes nothing', () => {
+    const m = method({});
+    applyTypeChange(m, ManualMethodType.BANK);
+    expect(m).toEqual(method({}));
+    expect(patch(method({}), { type: ManualMethodType.BANK })).toEqual(
+      method({}),
+    );
+  });
+
+  it('a qris method still shows its image', () => {
+    expect(
+      toManualMethodResponse(
+        method({
+          type: ManualMethodType.QRIS,
+          provider: null,
+          imageMimeType: 'image/png',
+        }),
+      ),
+    ).toMatchObject({
+      has_image: true,
+      image_url:
+        '/api/v1/topup/manual-payment-methods/m1/image?v=1700000000000',
+    });
   });
 });

@@ -13,6 +13,7 @@ import {
   Param,
   ParseUUIDPipe,
   Patch,
+  Put,
   Post,
   Query,
   Req,
@@ -108,6 +109,7 @@ import { UpdateBonusTierDto } from './dto/update-bonus-tier.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import {
   CreateManualPaymentMethodDto,
+  ReorderManualPaymentMethodsDto,
   UpdateManualPaymentMethodDto,
 } from './dto/manual-payment-method.dto';
 
@@ -596,10 +598,22 @@ export class AdminController {
     return { success: true, data: toManualMethodResponse(method) };
   }
 
+  @Put('manual-payment-methods/order')
+  @ApiOperation({
+    summary:
+      'Reorder manual payment methods: body { ids } lists every not-deleted method exactly once in the new order (sort_order becomes 0..n-1). Returns the list. 400 METHOD_ORDER_MISMATCH otherwise.',
+  })
+  async reorderManualPaymentMethods(
+    @Body() dto: ReorderManualPaymentMethodsDto,
+  ) {
+    const methods = await this.manualPaymentMethods.reorder(dto.ids);
+    return { success: true, data: methods.map(toManualMethodResponse) };
+  }
+
   @Patch('manual-payment-methods/:id')
   @ApiOperation({
     summary:
-      'Edit a manual payment method (type cannot change). bank/ewallet: provider may change within the same type (name follows); name is rejected, except for provider `other` (Bank Lainnya), where name is required when switching to it and editable after; an old row without provider must get one on its first edit. Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
+      'Edit a manual payment method. type may change: the new type needs its own fields in the same request, as on create (qris: name, and is_active false until an image is uploaded; bank/ewallet: provider, account_number, account_holder); old orders keep their snapshot. bank/ewallet: provider may change within the same type (name follows); name is rejected, except for provider `other` (Bank Lainnya), where name is required when switching to it and editable after; an old row without provider must get one on its first edit. Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
   })
   async updateManualPaymentMethod(
     @Param('id', ParseUUIDPipe) id: string,

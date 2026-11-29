@@ -372,7 +372,7 @@ describe('Manual orders (e2e)', () => {
       ).data;
       method.ewallet = ewallet.id;
 
-      // type can't change.
+      // A new type needs its own fields: an ewallet provider here.
       await patch(bank.id, { type: 'ewallet' }).expect(400);
 
       // provider can change within the type, and name follows it.
@@ -2220,6 +2220,185 @@ describe('Manual orders (e2e)', () => {
       const data = ((await settings(asSuperadmin).expect(200)).body as Body)
         .data;
       expect(data.cs_whatsapp_number).toBe('6281211112222');
+    });
+  });
+
+  describe('method order and type changes', () => {
+    type Method = Record<string, unknown> & { id: string };
+    const base = '/api/v1/admin/manual-payment-methods';
+    const list = async () =>
+      (
+        (await http().get(base).set(asSuperadmin).expect(200)).body as Body<
+          Method[]
+        >
+      ).data;
+    const reorder = (ids: unknown, headers = asSuperadmin) =>
+      http().put(`${base}/order`).set(headers).send({ ids });
+    const create = async (body: Record<string, unknown>) =>
+      (
+        (await http().post(base).set(asSuperadmin).send(body).expect(201))
+          .body as Body<Method>
+      ).data;
+    const patch = (id: string, body: Record<string, unknown>) =>
+      http().patch(`${base}/${id}`).set(asSuperadmin).send(body);
+    const codeOf = (res: { body: unknown }) => (res.body as ErrorBody).code;
+
+    beforeAll(async () => {
+      await http()
+        .patch('/api/v1/admin/settings')
+        .set(asSuperadmin)
+        .send({ payment_mode: 'manual' })
+        .expect(200);
+    });
+
+    it('PUT order saves the new order, shown in the list and /topup/config', async () => {
+      const before = await list();
+      const reversed = before.map((m) => m.id).reverse();
+      const res = await reorder(reversed).expect(200);
+      const saved = (res.body as Body<Method[]>).data;
+      expect(saved.map((m) => m.id)).toEqual(reversed);
+      expect(saved.map((m) => m.sort_order)).toEqual(reversed.map((_, i) => i));
+      expect(Object.keys(saved[0]).sort()).toEqual(
+        Object.keys(before[0]).sort(),
+      );
+      expect((await list()).map((m) => m.id)).toEqual(reversed);
+
+      const config = (
+        (await http().get('/api/v1/topup/config').expect(200)).body as Body
+      ).data;
+      const activeIds = (config.manual_payment_methods as Method[]).map(
+        (m) => m.id,
+      );
+      expect(activeIds).toEqual(
+        reversed.filter((id) => activeIds.includes(id)),
+      );
+
+      await reorder(before.map((m) => m.id)).expect(200);
+    });
+
+    it('PUT order with a missing, duplicate or unknown id -> 400 METHOD_ORDER_MISMATCH', async () => {
+      const ids = (await list()).map((m) => m.id);
+      for (const bad of [
+        ids.slice(1),
+        [...ids.slice(1), ids[1]],
+        [...ids.slice(1), '00000000-0000-4000-8000-000000000000'],
+        [...ids, '00000000-0000-4000-8000-000000000000'],
+        [],
+      ]) {
+        expect(codeOf(await reorder(bad).expect(400))).toBe(
+          'METHOD_ORDER_MISMATCH',
+        );
+      }
+      await reorder(['not-a-uuid']).expect(400);
+      await reorder('x').expect(400);
+      expect((await list()).map((m) => m.id)).toEqual(ids);
+    });
+
+    it('PUT order is superadmin-only', async () => {
+      const ids = (await list()).map((m) => m.id);
+      await reorder(ids, asAdmin).expect(403);
+    });
+
+    it('a used QRIS turned into a bank: no image now, old orders keep theirs, new orders are transfers', async () => {
+      const qris = await create({ type: 'qris', name: 'QRIS Lama' });
+      await http()
+        .post(`${base}/${qris.id}/image`)
+        .set(asSuperadmin)
+        .attach('file', PNG, 'qris.png')
+        .expect(201);
+      await patch(qris.id, { is_active: true }).expect(200);
+      const old = (
+        (
+          await checkout({
+            amount: 54000,
+            target_user_id: '7000001',
+            manual_payment_method_id: qris.id,
+          }).expect(201)
+        ).body as Body
+      ).data;
+      const oldImage = (old.manual_payment as Record<string, string>).image_url;
+      expect(oldImage).toMatch(/\/image\?v=\d+$/);
+
+      const changed = (
+        (
+          await patch(qris.id, {
+            type: 'bank',
+            provider: 'bca',
+            account_number: '9988776655',
+            account_holder: 'PT Contoh',
+          }).expect(200)
+        ).body as Body<Method>
+      ).data;
+      expect(changed).toMatchObject({
+        type: 'bank',
+        provider: 'bca',
+        name: 'Bank Central Asia (BCA)',
+        has_image: false,
+        image_url: null,
+        is_active: true,
+      });
+
+      const status = (
+        (
+          await http()
+            .get(`/api/v1/topup/transactions/${old.transaction_id as string}`)
+            .expect(200)
+        ).body as Body
+      ).data;
+      expect(status.payment_method).toBe('manual_qris');
+      expect(status.manual_payment).toEqual(old.manual_payment);
+      const image = await http().get(oldImage).expect(200);
+      expect(image.headers['content-type']).toBe('image/png');
+
+      const fresh = (
+        (
+          await checkout({
+            amount: 54000,
+            target_user_id: '7000002',
+            manual_payment_method_id: qris.id,
+          }).expect(201)
+        ).body as Body
+      ).data;
+      expect(fresh.payment_method).toBe('manual_transfer');
+      expect(fresh.manual_payment).toMatchObject({
+        type: 'bank',
+        image_url: null,
+      });
+
+      await http().delete(`${base}/${qris.id}`).set(asSuperadmin).expect(200);
+    });
+
+    it('to qris while active without an image -> QRIS_IMAGE_REQUIRED; inactive is fine', async () => {
+      const bank = await create({
+        type: 'bank',
+        provider: 'jago',
+        account_number: '1231231231',
+        account_holder: 'PT Contoh',
+        is_active: true,
+      });
+      expect(
+        codeOf(
+          await patch(bank.id, { type: 'qris', name: 'QRIS Baru' }).expect(400),
+        ),
+      ).toBe('QRIS_IMAGE_REQUIRED');
+      const qris = (
+        (
+          await patch(bank.id, {
+            type: 'qris',
+            name: 'QRIS Baru',
+            is_active: false,
+          }).expect(200)
+        ).body as Body<Method>
+      ).data;
+      expect(qris).toMatchObject({
+        type: 'qris',
+        name: 'QRIS Baru',
+        provider: null,
+        account_number: null,
+        account_holder: null,
+        is_active: false,
+      });
+      await http().delete(`${base}/${bank.id}`).set(asSuperadmin).expect(200);
     });
   });
 });
