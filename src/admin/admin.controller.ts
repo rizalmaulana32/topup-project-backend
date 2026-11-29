@@ -589,7 +589,7 @@ export class AdminController {
   @Post('manual-payment-methods')
   @ApiOperation({
     summary:
-      'Add a manual payment method (max 10). bank/ewallet: provider (catalog code of the same type, else 400 UNKNOWN_PAYMENT_PROVIDER), account_number (5-30 digits) and account_holder required; name is not sent, it becomes the catalog name. qris: name required, no provider or account fields; is_active true only after its image is uploaded (400 QRIS_IMAGE_REQUIRED). 400 MANUAL_METHOD_LIMIT.',
+      'Add a manual payment method (max 10). bank/ewallet: provider (catalog code of the same type, else 400 UNKNOWN_PAYMENT_PROVIDER), account_number (5-30 digits) and account_holder required; name is not sent, it becomes the catalog name - except provider `other` (Bank Lainnya, last bank in the catalog, no logo), which needs a typed name (max 50). qris: name required, no provider or account fields; is_active true only after its image is uploaded (400 QRIS_IMAGE_REQUIRED). 400 MANUAL_METHOD_LIMIT.',
   })
   async createManualPaymentMethod(@Body() dto: CreateManualPaymentMethodDto) {
     const method = await this.manualPaymentMethods.create(dto);
@@ -599,7 +599,7 @@ export class AdminController {
   @Patch('manual-payment-methods/:id')
   @ApiOperation({
     summary:
-      'Edit a manual payment method (type cannot change). bank/ewallet: provider may change within the same type (name follows); name is rejected; an old row without provider must get one on its first edit. Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
+      'Edit a manual payment method (type cannot change). bank/ewallet: provider may change within the same type (name follows); name is rejected, except for provider `other` (Bank Lainnya), where name is required when switching to it and editable after; an old row without provider must get one on its first edit. Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
   })
   async updateManualPaymentMethod(
     @Param('id', ParseUUIDPipe) id: string,

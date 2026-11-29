@@ -18,6 +18,9 @@ const p = (
   aliases: string[] = [],
 ): PaymentProvider => ({ code, type, name, aliases });
 
+/** The catalog's "Bank Lainnya": the one provider whose name is typed, not taken from here. No logo. */
+export const OTHER_BANK = 'other';
+
 /** Dropdown order: popular first. */
 export const PAYMENT_PROVIDERS: readonly PaymentProvider[] = [
   p('bca', 'bank', 'Bank Central Asia (BCA)', ['bca', 'central asia']),
@@ -60,6 +63,8 @@ export const PAYMENT_PROVIDERS: readonly PaymentProvider[] = [
   ]),
   p('jatim', 'bank', 'Bank Jatim', ['jatim', 'jawa timur']),
   p('jateng', 'bank', 'Bank Jateng', ['jateng', 'jawa tengah']),
+  // Last bank: any bank not listed above, its name typed by the superadmin.
+  p(OTHER_BANK, 'bank', 'Bank Lainnya'),
   p('dana', 'ewallet', 'DANA', ['dana']),
   p('ovo', 'ewallet', 'OVO', ['ovo']),
   p('gopay', 'ewallet', 'GoPay', ['gopay', 'go pay', 'gojek']),

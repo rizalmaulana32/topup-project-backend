@@ -387,6 +387,20 @@ describe('Manual orders (e2e)', () => {
       ).toBe('UNKNOWN_PAYMENT_PROVIDER');
       await patch(bank.id, { name: 'BCA' }).expect(400);
       await patch(qris.id, { provider: 'bca' }).expect(400);
+
+      // Bank Lainnya: the one bank whose name is typed, and it has no logo.
+      await patch(bank.id, { provider: 'other' }).expect(400);
+      const other = await patch(bank.id, {
+        provider: 'other',
+        name: ' Bank Sumut ',
+      }).expect(200);
+      expect((other.body as { data: Method }).data).toMatchObject({
+        provider: 'other',
+        name: 'Bank Sumut',
+        logo_url: null,
+      });
+      await patch(bank.id, { name: 'Bank Nagari' }).expect(200);
+
       await patch(bank.id, { provider: 'bca' }).expect(200);
     });
 

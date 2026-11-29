@@ -17,7 +17,7 @@ export class CreateManualPaymentMethodDto {
   @IsEnum(ManualMethodType)
   type: ManualMethodType;
 
-  /** qris only (required). bank/ewallet: omit; the name comes from provider. */
+  /** qris and provider `other` (Bank Lainnya): required. Other bank/ewallet: omit; the name comes from provider. */
   @IsOptional()
   @IsString()
   @IsNotEmpty()

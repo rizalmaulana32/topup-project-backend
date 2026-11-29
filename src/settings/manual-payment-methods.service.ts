@@ -17,7 +17,7 @@ import {
   ManualPaymentMethod,
 } from './entities/manual-payment-method.entity';
 import { PaymentMode } from './entities/platform-settings.entity';
-import { findProvider, providerLogoUrl } from './payment-providers';
+import { findProvider, OTHER_BANK, providerLogoUrl } from './payment-providers';
 import { detectImageMimeType, SettingsService } from './settings.service';
 
 export const MAX_MANUAL_METHODS = 10;
@@ -86,7 +86,7 @@ const noActiveMethod = () =>
   );
 
 export interface ManualMethodChanges {
-  /** qris only; bank/ewallet take the catalog name of provider. */
+  /** qris and Bank Lainnya (provider other); other bank/ewallet take the catalog name of provider. */
   name?: string;
   /** bank/ewallet only: a catalog code of the same type. */
   provider?: string;
@@ -282,8 +282,14 @@ const unknownProvider = (code: string, type: ManualMethodType) =>
     `${code} is not a ${type} provider`,
   );
 
-/** qris: free name, no provider. bank/ewallet: provider from the catalog, name follows it. */
-function applyIdentity(m: ManualPaymentMethod, changes: ManualMethodChanges) {
+/**
+ * qris: free name, no provider. bank/ewallet: provider from the catalog, name
+ * follows it - except Bank Lainnya (OTHER_BANK), whose name is typed.
+ */
+export function applyIdentity(
+  m: ManualPaymentMethod,
+  changes: ManualMethodChanges,
+) {
   if (m.type === ManualMethodType.QRIS) {
     if (changes.provider !== undefined) {
       throw new BadRequestException('A qris method has no provider');
@@ -292,22 +298,32 @@ function applyIdentity(m: ManualPaymentMethod, changes: ManualMethodChanges) {
     if (!m.name?.trim()) throw new BadRequestException('name is required');
     return;
   }
-  if (changes.name !== undefined) {
-    throw new BadRequestException(
-      `A ${m.type} method takes its name from provider; do not send name`,
-    );
-  }
   if (changes.provider !== undefined) {
     const provider = findProvider(changes.provider);
     if (provider?.type !== m.type) {
       throw unknownProvider(changes.provider, m.type);
     }
+    // Switching to Bank Lainnya drops the catalog name: a typed one is required.
+    if (provider.code === OTHER_BANK && m.provider !== OTHER_BANK) m.name = '';
     m.provider = provider.code;
-    m.name = provider.name;
+    if (provider.code !== OTHER_BANK) m.name = provider.name;
   }
   // Old rows the migration could not match get one on their first edit.
   if (!m.provider) {
     throw new BadRequestException(`A ${m.type} method needs provider`);
+  }
+  if (m.provider !== OTHER_BANK) {
+    if (changes.name !== undefined) {
+      throw new BadRequestException(
+        `A ${m.type} method takes its name from provider; do not send name`,
+      );
+    }
+    return;
+  }
+  if (changes.name !== undefined) m.name = changes.name;
+  m.name = (m.name ?? '').trim();
+  if (!m.name) {
+    throw new BadRequestException('Bank Lainnya (provider other) needs name');
   }
 }
 
