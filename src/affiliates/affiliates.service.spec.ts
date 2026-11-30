@@ -8,7 +8,7 @@ import { DataSource, Repository } from 'typeorm';
 import type { ProviderTopUpPort } from '../provider/provider-top-up.port';
 import { SettingsService } from '../settings/settings.service';
 import { TransactionsService } from '../transactions/transactions.service';
-import { UserRole, UserStatus } from '../users/entities/user.entity';
+import { UserStatus } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { AffiliatesService } from './affiliates.service';
 import { AffiliatorProfile } from './entities/affiliator-profile.entity';
@@ -288,122 +288,6 @@ describe('AffiliatesService', () => {
         ['TRX-OLD', '333', 'Sari', 'x.png'],
         [null, null, null, null],
       ]);
-    });
-  });
-
-  describe('register', () => {
-    const registerDto = {
-      name: 'Ana Affiliate',
-      email: 'ana@example.com',
-      password: 'super-secret',
-      bank_name: 'BCA',
-      account_number: '123',
-      account_holder: 'Ana',
-      phone_number: '0812',
-    };
-
-    it('links the new affiliate to the admin whose referral code was used', async () => {
-      adminProfileFindOneMock.mockResolvedValue({
-        id: '5',
-        user: { status: UserStatus.ACTIVE },
-      });
-      createUserMock.mockResolvedValue({ id: '1', email: 'ana@example.com' });
-      profileCreateMock.mockImplementation((entity: unknown) => entity);
-
-      await service.register({ ...registerDto, referral_code: 'ADM-ABC123' });
-
-      expect(profileCreateMock).toHaveBeenCalledWith(
-        expect.objectContaining({ adminProfileId: '5' }),
-      );
-    });
-
-    it('links the new affiliate to the super affiliate whose referral code was used, not to an admin', async () => {
-      adminProfileFindOneMock
-        .mockResolvedValueOnce(null) // not an admin code
-        .mockResolvedValueOnce({
-          id: '8',
-          user: { status: UserStatus.ACTIVE },
-        });
-      createUserMock.mockResolvedValue({ id: '1', email: 'ana@example.com' });
-      profileCreateMock.mockImplementation((entity: object) => entity);
-
-      await service.register({ ...registerDto, referral_code: 'SA-ABC123' });
-
-      expect(profileCreateMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          adminProfileId: null,
-          superAffiliateProfileId: '8',
-        }),
-      );
-    });
-
-    it('rejects an inactive super affiliate code', async () => {
-      adminProfileFindOneMock
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({
-          id: '8',
-          user: { status: UserStatus.INACTIVE },
-        });
-
-      await expect(
-        service.register({ ...registerDto, referral_code: 'SA-ABC123' }),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      expect(createUserMock).not.toHaveBeenCalled();
-    });
-
-    it('rejects an unknown admin referral code without creating the user', async () => {
-      adminProfileFindOneMock.mockResolvedValue(null);
-
-      await expect(
-        service.register({ ...registerDto, referral_code: 'ADM-NOPE' }),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      expect(createUserMock).not.toHaveBeenCalled();
-    });
-
-    it('creates a pending user and an affiliate profile using the global commission rate', async () => {
-      createUserMock.mockResolvedValue({
-        id: '1',
-        email: 'ana@example.com',
-        status: UserStatus.PENDING_APPROVAL,
-      });
-      profileCreateMock.mockReturnValue({ userId: '1' });
-      profileSaveMock.mockResolvedValue({ userId: '1' });
-
-      const result = await service.register({
-        name: 'Ana Affiliate',
-        email: 'ana@example.com',
-        password: 'super-secret',
-        bank_name: 'BCA',
-        account_number: '1234567890',
-        account_holder: 'Ana Affiliate',
-        phone_number: '081234567890',
-      });
-
-      expect(settingsGetMock).toHaveBeenCalled();
-      expect(createUserMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: 'Ana Affiliate',
-          email: 'ana@example.com',
-          role: UserRole.AFFILIATOR,
-          status: UserStatus.PENDING_APPROVAL,
-        }),
-      );
-      expect(profileCreateMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userId: '1',
-          bankName: 'BCA',
-          accountNumber: '1234567890',
-          accountHolder: 'Ana Affiliate',
-          commissionRate: '10.00',
-        }),
-      );
-      expect(result).toEqual({
-        user_id: '1',
-        email: 'ana@example.com',
-        status: UserStatus.PENDING_APPROVAL,
-        message:
-          'Registration received. Your account is pending superadmin approval.',
-      });
     });
   });
 
@@ -758,22 +642,6 @@ describe('AffiliatesService', () => {
         service.resetPassword('999', 'a-new-secret-password'),
       ).rejects.toBeInstanceOf(NotFoundException);
       expect(updatePasswordHashMock).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('isEmailRegistered', () => {
-    it('returns true when a user with that email exists', async () => {
-      findByEmailMock.mockResolvedValue({ id: '1', email: 'a@b.com' });
-
-      await expect(service.isEmailRegistered('a@b.com')).resolves.toBe(true);
-    });
-
-    it('returns false when no user has that email', async () => {
-      findByEmailMock.mockResolvedValue(null);
-
-      await expect(service.isEmailRegistered('nobody@b.com')).resolves.toBe(
-        false,
-      );
     });
   });
 

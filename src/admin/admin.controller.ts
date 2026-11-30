@@ -82,6 +82,7 @@ import { TransactionsService } from '../transactions/transactions.service';
 import { UserRole } from '../users/entities/user.entity';
 import { AdjustCommissionBalanceDto } from './dto/adjust-commission-balance.dto';
 import { ApproveAffiliateDto } from './dto/approve-affiliate.dto';
+import { CreateAffiliateDto } from '../affiliates/dto/create-affiliate.dto';
 import { CommissionSummaryDto } from './dto/commission-summary.dto';
 import { CreateBonusTierDto } from './dto/create-bonus-tier.dto';
 import { ListAffiliatesDto } from './dto/list-affiliates.dto';
@@ -245,6 +246,22 @@ export class AdminController {
         offset: query.offset ?? 0,
       },
     };
+  }
+
+  @Post('affiliates')
+  @ApiOperation({
+    summary:
+      'Create an affiliate account, active at once (public sign-up is closed). Same fields as the old sign-up; referral_code is the optional upline (admin or super affiliate, check it with GET /affiliate/check-referral-code). An affiliate code is generated and approved_by/approved_at are this superadmin. Returns the GET /admin/affiliates/:id object. 409 when the email is already registered, 400 for an unknown upline code; either way nothing is created.',
+  })
+  async createAffiliate(
+    @Body() dto: CreateAffiliateDto,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    const data = await this.affiliatesService.createAffiliate(
+      dto,
+      request.user.id,
+    );
+    return { success: true, data };
   }
 
   @Get('affiliates/:id')

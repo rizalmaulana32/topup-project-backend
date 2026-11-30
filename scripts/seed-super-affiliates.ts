@@ -16,7 +16,6 @@ import * as dotenv from 'dotenv';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { AffiliatesService } from '../src/affiliates/affiliates.service';
-import { AffiliatorProfile } from '../src/affiliates/entities/affiliator-profile.entity';
 import { WithdrawalMethod } from '../src/affiliates/entities/commission-withdrawal.entity';
 import { BonusTiersService } from '../src/bonus-tiers/bonus-tiers.service';
 import { SettingsService } from '../src/settings/settings.service';
@@ -220,21 +219,32 @@ async function main() {
 
   for (const a of AFFILIATES) {
     const sa = SUPER_AFFILIATES.find((s) => s.key === a.sa);
-    const { user_id } = await affiliatesService.register({
-      name: a.name,
-      email: `affiliate${a.n}${DOMAIN}`,
-      password: PASSWORD,
-      phone_number: '081300000000',
-      bank_name: 'Mandiri',
-      account_number: `13000000${a.n}`,
-      account_holder: a.name,
-      ...(sa && { referral_code: sa.code }),
-    });
-    if (a.pending) continue;
-    const profile = await db
-      .getRepository(AffiliatorProfile)
-      .findOneByOrFail({ userId: user_id });
-    await affiliatesService.approve(profile.id, adminId, code(a.n));
+    const { profile_id, user_id } = await affiliatesService.createAffiliate(
+      {
+        name: a.name,
+        email: `affiliate${a.n}${DOMAIN}`,
+        password: PASSWORD,
+        phone_number: '081300000000',
+        bank_name: 'Mandiri',
+        account_number: `13000000${a.n}`,
+        account_holder: a.name,
+        ...(sa && { referral_code: sa.code }),
+      },
+      adminId,
+    );
+    if (a.pending) {
+      // Public sign-up is gone; recreate an old-style pending application.
+      await db.query(
+        `UPDATE users SET status = 'pending_approval' WHERE id = $1`,
+        [user_id],
+      );
+      await db.query(
+        `UPDATE affiliator_profiles SET affiliate_code = NULL, approved_by = NULL, approved_at = NULL WHERE id = $1`,
+        [profile_id],
+      );
+      continue;
+    }
+    await affiliatesService.approve(profile_id, adminId, code(a.n));
   }
 
   // Inactive SA (after its affiliate joined): its downline sale earns it nothing.

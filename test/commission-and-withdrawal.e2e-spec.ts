@@ -124,7 +124,8 @@ describe('Commission crediting and withdrawal (e2e)', () => {
     );
 
     await request(app.getHttpServer())
-      .post('/api/v1/affiliate/register')
+      .post('/api/v1/admin/affiliates')
+      .set('Authorization', `Bearer ${superadminToken}`)
       .send({
         name: 'Commission Affiliate',
         email: 'commission.affiliate.e2e@example.com',

@@ -1,19 +1,20 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
+import * as bcrypt from 'bcrypt';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { Repository } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { AffiliatorProfile } from '../src/affiliates/entities/affiliator-profile.entity';
 import { generateReferralCode } from '../src/common/utils/id-generator.util';
-import { User, UserStatus } from '../src/users/entities/user.entity';
+import { User, UserRole, UserStatus } from '../src/users/entities/user.entity';
 
 /**
- * Exercises affiliate registration + the JWT-guarded dashboard against a
- * real Postgres database. Superadmin approval is a separate future slice,
- * so activation here is done directly through the repository (same
- * dev/test pattern used for seeding products in topup.e2e-spec.ts).
+ * Exercises an old pending affiliate application + the JWT-guarded
+ * dashboard against a real Postgres database. Public sign-up is closed
+ * (superadmin creates affiliates, see admin-create-affiliate.e2e-spec.ts),
+ * so the pending row and its activation are written through repositories.
  */
 describe('Affiliate (e2e)', () => {
   let app: INestApplication<App>;
@@ -69,25 +70,33 @@ describe('Affiliate (e2e)', () => {
       .expect(401);
   });
 
-  it('registers a new affiliate as pending_approval', async () => {
-    const response = await request(app.getHttpServer())
-      .post('/api/v1/affiliate/register')
-      .send(registrationPayload)
-      .expect(201);
-
-    const body = response.body as {
-      success: boolean;
-      data: { user_id: string; email: string; status: string };
-    };
-    expect(body.success).toBe(true);
-    expect(body.data.status).toBe(UserStatus.PENDING_APPROVAL);
-  });
-
-  it('rejects a duplicate email registration', async () => {
+  it('has no public sign-up endpoint', async () => {
     await request(app.getHttpServer())
       .post('/api/v1/affiliate/register')
       .send(registrationPayload)
-      .expect(409);
+      .expect(404);
+  });
+
+  it('keeps an old pending application (made before sign-up closed)', async () => {
+    const user = await userRepository.save(
+      userRepository.create({
+        name: registrationPayload.name,
+        email: registrationPayload.email,
+        passwordHash: await bcrypt.hash(registrationPayload.password, 4),
+        role: UserRole.AFFILIATOR,
+        status: UserStatus.PENDING_APPROVAL,
+      }),
+    );
+    await profileRepository.save(
+      profileRepository.create({
+        userId: user.id,
+        bankName: registrationPayload.bank_name,
+        accountNumber: registrationPayload.account_number,
+        accountHolder: registrationPayload.account_holder,
+        phoneNumber: registrationPayload.phone_number,
+        commissionRate: '10.00',
+      }),
+    );
   });
 
   it('rejects login and dashboard access while still pending approval', async () => {

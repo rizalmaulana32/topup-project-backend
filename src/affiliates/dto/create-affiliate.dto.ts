@@ -1,7 +1,7 @@
 import { Transform } from 'class-transformer';
 import { IsEmail, IsOptional, IsString, MinLength } from 'class-validator';
 
-export class RegisterAffiliateDto {
+export class CreateAffiliateDto {
   @IsString()
   @MinLength(1)
   name: string;
@@ -29,7 +29,7 @@ export class RegisterAffiliateDto {
   @MinLength(1)
   phone_number: string;
 
-  /** Optional referral code of an admin or super affiliate - links the new affiliate to that one upline. Check it first with GET /affiliate/check-referral-code. */
+  /** Optional upline: referral code of an admin or super affiliate - links the new affiliate to that one upline. Check it first with GET /affiliate/check-referral-code. */
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim().toUpperCase() || undefined : value,

@@ -9,7 +9,13 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
-import { DataSource, In, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  QueryFailedError,
+  Repository,
+} from 'typeorm';
 import { insertWithOrderId } from '../common/utils/id-generator.util';
 import {
   countByGroups,
@@ -32,7 +38,7 @@ import { isManualPaymentMethod } from '../transactions/manual-order.util';
 import { TransactionsService } from '../transactions/transactions.service';
 import { User, UserRole, UserStatus } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
-import { RegisterAffiliateDto } from './dto/register-affiliate.dto';
+import { CreateAffiliateDto } from './dto/create-affiliate.dto';
 import { filterHistory, type HistoryFilter } from './history-filter.util';
 import {
   calculateTieredCommissionRate,
@@ -81,11 +87,6 @@ export class AffiliatesService {
     @Inject(PROVIDER_TOP_UP_PORT)
     private readonly provider: ProviderTopUpPort,
   ) {}
-
-  async isEmailRegistered(email: string): Promise<boolean> {
-    const user = await this.usersService.findByEmail(email);
-    return user !== null;
-  }
 
   /**
    * Finds the active, non-deleted admin or super affiliate owning a
@@ -145,41 +146,57 @@ export class AffiliatesService {
     return this.findProfileByIdOrFail(profileId);
   }
 
-  async register(dto: RegisterAffiliateDto) {
-    // Resolved before the user row is created, so a bad code leaves nothing behind.
+  /**
+   * Superadmin creates an affiliate that is active at once (public sign-up
+   * closed 2026-11-30). User, profile and approval commit together: a
+   * taken email or a failed code leaves nothing behind.
+   */
+  async createAffiliate(dto: CreateAffiliateDto, superadminUserId: string) {
+    // Read only, before anything is written: a bad code is a plain 400.
     const upline = dto.referral_code
       ? await this.findUplineOrFail(dto.referral_code)
       : null;
-
     const passwordHash = await bcrypt.hash(dto.password, BCRYPT_SALT_ROUNDS);
     const settings = await this.settingsService.get();
 
-    const user = await this.usersService.createUser({
-      name: dto.name,
-      email: dto.email,
-      passwordHash,
-      role: UserRole.AFFILIATOR,
-      status: UserStatus.PENDING_APPROVAL,
-    });
+    const profileId = await this.dataSource
+      .transaction(async (manager) => {
+        if (await manager.exists(User, { where: { email: dto.email } })) {
+          throw emailTaken(dto.email);
+        }
+        const user = await manager.save(
+          manager.create(User, {
+            name: dto.name,
+            email: dto.email,
+            passwordHash,
+            role: UserRole.AFFILIATOR,
+            status: UserStatus.ACTIVE,
+          }),
+        );
+        const profile = manager.create(AffiliatorProfile, {
+          userId: user.id,
+          bankName: dto.bank_name,
+          accountNumber: dto.account_number,
+          accountHolder: dto.account_holder,
+          phoneNumber: dto.phone_number,
+          commissionRate: settings.globalCommissionRate,
+          ...uplineColumns(upline),
+        });
+        await this.stampApproval(manager, profile, superadminUserId);
+        return (await manager.save(profile)).id;
+      })
+      .catch((error: unknown) => {
+        // Same email created in parallel: the unique index catches it.
+        if (
+          error instanceof QueryFailedError &&
+          (error.driverError as { code?: string }).code === '23505'
+        ) {
+          throw emailTaken(dto.email);
+        }
+        throw error;
+      });
 
-    const profile = this.profileRepository.create({
-      userId: user.id,
-      bankName: dto.bank_name,
-      accountNumber: dto.account_number,
-      accountHolder: dto.account_holder,
-      phoneNumber: dto.phone_number,
-      commissionRate: settings.globalCommissionRate,
-      ...uplineColumns(upline),
-    });
-    await this.profileRepository.save(profile);
-
-    return {
-      user_id: user.id,
-      email: user.email,
-      status: user.status,
-      message:
-        'Registration received. Your account is pending superadmin approval.',
-    };
+    return this.getAdminAffiliateDetail(profileId);
   }
 
   /** The logged-in affiliate's own profile; only once approved. */
@@ -528,25 +545,36 @@ export class AffiliatesService {
     customReferralCode?: string,
   ): Promise<AffiliatorProfile> {
     const profile = await this.findProfileByIdOrFail(profileId);
-
-    if (customReferralCode) {
-      profile.affiliateCode = await assertReferralCodeAvailable(
-        this.dataSource,
-        customReferralCode,
-        { table: 'affiliator_profiles', id: profile.id },
-      );
-    } else if (!profile.affiliateCode) {
-      profile.affiliateCode = await generateUniqueReferralCode(
-        this.dataSource,
-        'AFF',
-      );
-    }
-    profile.approvedBy = adminUserId;
-    profile.approvedAt = new Date();
+    await this.stampApproval(
+      this.dataSource,
+      profile,
+      adminUserId,
+      customReferralCode,
+    );
     await this.profileRepository.save(profile);
     await this.usersService.updateStatus(profile.userId, UserStatus.ACTIVE);
 
     return this.findProfileByIdOrFail(profileId);
+  }
+
+  /** Sets the affiliate code (custom, kept, or generated) and approved_by/at; the caller saves. */
+  private async stampApproval(
+    db: DataSource | EntityManager,
+    profile: AffiliatorProfile,
+    adminUserId: string,
+    customReferralCode?: string,
+  ): Promise<void> {
+    if (customReferralCode) {
+      profile.affiliateCode = await assertReferralCodeAvailable(
+        db,
+        customReferralCode,
+        { table: 'affiliator_profiles', id: profile.id },
+      );
+    } else if (!profile.affiliateCode) {
+      profile.affiliateCode = await generateUniqueReferralCode(db, 'AFF');
+    }
+    profile.approvedBy = adminUserId;
+    profile.approvedAt = new Date();
   }
 
   /**
@@ -1509,6 +1537,10 @@ export function toLinkedSuperAffiliate(
 }
 
 /** Exactly one upline column set (see CHK_affiliator_profiles_single_upline). */
+function emailTaken(email: string) {
+  return new ConflictException(`Email ${email} is already registered`);
+}
+
 function uplineColumns(upline: Upline | null) {
   return {
     adminProfileId: upline?.kind === 'admin' ? upline.profile.id : null,

@@ -18,10 +18,8 @@ import { RolesGuard } from '../auth/roles.guard';
 import { AuthenticatedUser } from '../auth/types/jwt-payload';
 import { UserRole } from '../users/entities/user.entity';
 import { AffiliatesService } from './affiliates.service';
-import { CheckEmailDto } from './dto/check-email.dto';
 import { CheckReferralCodeDto } from './dto/check-referral-code.dto';
 import { ListHistoryDto, toHistoryFilter } from './dto/list-history.dto';
-import { RegisterAffiliateDto } from './dto/register-affiliate.dto';
 import { UpdateBankDetailsDto } from './dto/update-bank-details.dto';
 import { WithdrawDto } from './dto/withdraw.dto';
 import { WithdrawalMethod } from './entities/commission-withdrawal.entity';
@@ -31,35 +29,12 @@ import { WithdrawalMethod } from './entities/commission-withdrawal.entity';
 export class AffiliatesController {
   constructor(private readonly affiliatesService: AffiliatesService) {}
 
-  @Post('register')
-  @ApiOperation({
-    summary: 'Sign up as an affiliate (starts pending approval)',
-  })
-  async register(@Body() dto: RegisterAffiliateDto) {
-    const data = await this.affiliatesService.register(dto);
-    return { success: true, data };
-  }
-
-  @Get('check-email')
-  @UseGuards(ClientIpThrottlerGuard)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
-  @ApiOperation({
-    summary:
-      'Check whether an email is already registered, before filling out the full registration form',
-  })
-  async checkEmail(@Query() query: CheckEmailDto) {
-    const registered = await this.affiliatesService.isEmailRegistered(
-      query.email,
-    );
-    return { success: true, data: { registered } };
-  }
-
   @Get('check-referral-code')
   @UseGuards(ClientIpThrottlerGuard)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @ApiOperation({
     summary:
-      'Check the optional registration referral code (admin or super affiliate) before submitting POST /affiliate/register',
+      'Check an upline referral code (admin or super affiliate) before the superadmin submits POST /admin/affiliates',
   })
   async checkReferralCode(@Query() query: CheckReferralCodeDto) {
     const data = await this.affiliatesService.checkRegistrationReferralCode(

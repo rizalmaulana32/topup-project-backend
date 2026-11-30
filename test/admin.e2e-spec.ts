@@ -55,9 +55,11 @@ describe('Admin (e2e)', () => {
     return body.data.access_token;
   }
 
+  /** An application as it looked before public sign-up closed: pending, no code. */
   async function registerPendingAffiliate(email: string): Promise<string> {
     const response = await request(app.getHttpServer())
-      .post('/api/v1/affiliate/register')
+      .post('/api/v1/admin/affiliates')
+      .set('Authorization', `Bearer ${superadminToken}`)
       .send({
         name: 'Pending Affiliate',
         email,
@@ -68,11 +70,18 @@ describe('Admin (e2e)', () => {
         phone_number: '081234567890',
       })
       .expect(201);
-    const body = response.body as { data: { user_id: string } };
-    const profile = await profileRepository.findOneOrFail({
-      where: { userId: body.data.user_id },
+    const body = response.body as {
+      data: { user_id: string; profile_id: string };
+    };
+    await userRepository.update(body.data.user_id, {
+      status: UserStatus.PENDING_APPROVAL,
     });
-    return profile.id;
+    await profileRepository.update(body.data.profile_id, {
+      affiliateCode: null,
+      approvedBy: null,
+      approvedAt: null,
+    });
+    return body.data.profile_id;
   }
 
   beforeAll(async () => {
@@ -520,9 +529,10 @@ describe('Admin (e2e)', () => {
     expect(user.status).toBe(UserStatus.INACTIVE);
     expect(user.email).toMatch(/^deleted-\d+-pending2\.e2e@example\.com$/);
 
-    // Re-registering with the original email must now succeed.
+    // Creating an affiliate with the original email must now succeed.
     await request(app.getHttpServer())
-      .post('/api/v1/affiliate/register')
+      .post('/api/v1/admin/affiliates')
+      .set('Authorization', `Bearer ${superadminToken}`)
       .send({
         name: 'Reregistered Affiliate',
         email: 'pending2.e2e@example.com',

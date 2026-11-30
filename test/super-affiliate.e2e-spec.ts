@@ -66,8 +66,7 @@ describe('Super affiliates (e2e)', () => {
     referralCode?: string,
   ): Promise<{ profileId: string; code: string }> {
     const email = `sa.downline${n}.e2e@example.com`;
-    await http()
-      .post('/api/v1/affiliate/register')
+    await asAdmin(http().post('/api/v1/admin/affiliates'))
       .send({
         name: `Downline ${n}`,
         email,
