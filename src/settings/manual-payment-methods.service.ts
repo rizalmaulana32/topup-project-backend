@@ -236,7 +236,10 @@ export class ManualPaymentMethodsService {
     return this.findOrFail(id, this.repository);
   }
 
-  /** The image, or null when there is none. withDeleted: the public URL keeps serving old orders. */
+  /**
+   * The image, or null when there is none. withDeleted: the public URL keeps
+   * serving old orders, also when the method was deleted or changed type since.
+   */
   async getImage(
     id: string,
     withDeleted: boolean,
@@ -247,8 +250,11 @@ export class ManualPaymentMethodsService {
       .where('m.id = :id', { id });
     if (withDeleted) query.withDeleted();
     const row = await query.getOne();
-    if (!row?.image || !row.imageMimeType) return null;
-    return { image: row.image, mimeType: row.imageMimeType };
+    if (!row?.image) return null;
+    const mimeType =
+      row.imageMimeType ??
+      (withDeleted ? detectImageMimeType(row.image) : null);
+    return mimeType ? { image: row.image, mimeType } : null;
   }
 
   async setPaymentMode(mode: PaymentMode): Promise<void> {
@@ -308,8 +314,9 @@ export class ManualPaymentMethodsService {
 
 /**
  * New type: provider and name are re-chosen (applyIdentity then requires them),
- * qris drops the account. Leaving qris keeps the image bytes, since old orders'
- * snapshots link to them; manualMethodImageUrl hides them for other types.
+ * qris drops the account. The image bytes stay, since old orders' snapshots
+ * link to them, but without imageMimeType they are no longer this method's
+ * image: coming back to qris needs a new upload.
  */
 export function applyTypeChange(
   m: ManualPaymentMethod,
@@ -319,6 +326,7 @@ export function applyTypeChange(
   m.type = type;
   m.provider = null;
   m.name = '';
+  m.imageMimeType = null;
   if (type === ManualMethodType.QRIS) {
     m.accountNumber = null;
     m.accountHolder = null;

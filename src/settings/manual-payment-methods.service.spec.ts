@@ -118,8 +118,8 @@ describe('applyTypeChange then applyIdentity (PATCH with a new type)', () => {
       accountNumber: null,
       accountHolder: null,
     });
-    // The image bytes stay for old orders, but are no longer shown.
-    expect(m.imageMimeType).toBe('image/png');
+    // The image bytes stay for old orders, but are no longer this method's image.
+    expect(m.imageMimeType).toBeNull();
     expect(toManualMethodResponse(m)).toMatchObject({
       has_image: false,
       image_url: null,

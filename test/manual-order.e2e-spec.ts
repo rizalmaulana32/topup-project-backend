@@ -3085,6 +3085,58 @@ describe('Manual orders (e2e)', () => {
       await http().delete(`${base}/${qris.id}`).set(asSuperadmin).expect(200);
     });
 
+    it('QRIS -> bank -> QRIS needs a new image; old orders still load theirs', async () => {
+      const bankFields = {
+        type: 'bank',
+        provider: 'bca',
+        account_number: '9988776655',
+        account_holder: 'PT Contoh',
+      };
+      const back = { type: 'qris', name: 'QRIS Lagi' };
+      const upload = (id: string) =>
+        http()
+          .post(`${base}/${id}/image`)
+          .set(asSuperadmin)
+          .attach('file', PNG, 'qris.png')
+          .expect(201);
+      const preview = (id: string) =>
+        http().get(`${base}/${id}/image`).set(asSuperadmin);
+
+      const qris = await create({ type: 'qris', name: 'QRIS Pertama' });
+      const uploaded = (await upload(qris.id)).body as Body<Method>;
+      const oldImage = uploaded.data.image_url as string;
+      await patch(qris.id, { is_active: true }).expect(200);
+
+      await patch(qris.id, bankFields).expect(200);
+      await preview(qris.id).expect(404);
+      expect(codeOf(await patch(qris.id, back).expect(400))).toBe(
+        'QRIS_IMAGE_REQUIRED',
+      );
+      const again = (
+        (await patch(qris.id, { ...back, is_active: false }).expect(200))
+          .body as Body<Method>
+      ).data;
+      expect(again).toMatchObject({
+        type: 'qris',
+        has_image: false,
+        image_url: null,
+        is_active: false,
+      });
+      await preview(qris.id).expect(404);
+      expect(
+        codeOf(await patch(qris.id, { is_active: true }).expect(400)),
+      ).toBe('QRIS_IMAGE_REQUIRED');
+
+      const image = await http().get(oldImage).expect(200);
+      expect(image.headers['content-type']).toBe('image/png');
+      expect(image.body).toEqual(PNG);
+
+      await upload(qris.id);
+      await patch(qris.id, { is_active: true }).expect(200);
+      await preview(qris.id).expect(200);
+      await http().delete(`${base}/${qris.id}`).set(asSuperadmin).expect(200);
+    });
+
     it('to qris while active without an image -> QRIS_IMAGE_REQUIRED; inactive is fine', async () => {
       const bank = await create({
         type: 'bank',

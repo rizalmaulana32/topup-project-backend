@@ -50,11 +50,11 @@ export class ManualPaymentMethod {
   })
   accountHolder: string | null;
 
-  /** QRIS only. select: false keeps the blob out of every listing. */
+  /** Kept after a change away from qris, for old orders. select: false keeps the blob out of every listing. */
   @Column({ type: 'bytea', nullable: true, select: false })
   image: Buffer | null;
 
-  /** Non-null iff an image is uploaded (from magic bytes, never the client's header). */
+  /** Non-null iff a QRIS image is uploaded (from magic bytes, never the client's header). A type change clears it. */
   @Column({ name: 'image_mime_type', type: 'varchar', nullable: true })
   imageMimeType: string | null;
 
