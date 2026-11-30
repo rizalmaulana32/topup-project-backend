@@ -160,6 +160,21 @@ describe('buildManualOrderHandledMessage', () => {
       android: { priority: 'high', ttl: 3_600_000 },
     });
   });
+
+  // Rule: only "Saya sudah bayar" may show a notification on admin phones.
+  it('never carries a visible notification block', () => {
+    const message = buildManualOrderHandledMessage('TRX-20261123-0123');
+    expect(message).not.toHaveProperty('notification');
+    expect(message.android).not.toHaveProperty('notification');
+  });
+});
+
+describe('visible push type', () => {
+  it('buildManualOrderMessage stays manual_order_confirmed', () => {
+    expect(buildManualOrderMessage(ORDER).data?.type).toBe(
+      'manual_order_confirmed',
+    );
+  });
 });
 
 describe('NotificationsService', () => {
