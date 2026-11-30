@@ -1,11 +1,14 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { In, Repository } from 'typeorm';
+import { APPROVAL_HOLDER_SQL } from '../settings/approval-holder';
 import { PaymentMethod } from '../transactions/entities/transaction.entity';
+import { TAB_SQL } from '../transactions/manual-order.util';
 import { UserRole, UserStatus } from '../users/entities/user.entity';
 import { DevicesController } from './devices.controller';
 import { DeviceToken } from './entities/device-token.entity';
 import {
+  buildManualOrderHandledMessage,
   buildManualOrderMessage,
   NotificationsService,
   parseServiceAccount,
@@ -48,6 +51,25 @@ const row = (
   status: UserStatus,
   has_profile: boolean,
 ) => ({ token, role, status, has_profile });
+
+/** A recipient-query row while nobody holds approval (On). */
+const superadmin = (token = 'root') => ({
+  ...row(token, UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
+  is_holder: false,
+  holder_limit: null as string | null,
+  coin_amount: '50137.00',
+});
+/** An active admin's row; holder_limit is the holder's, on every row. */
+const admin = (
+  token: string,
+  is_holder: boolean,
+  holder_limit: string | null,
+) => ({
+  ...row(token, UserRole.ADMIN, UserStatus.ACTIVE, true),
+  is_holder,
+  holder_limit,
+  coin_amount: '50137.00',
+});
 
 const ok = { success: true, messageId: 'm' };
 const fail = (code: string) => ({ success: false, error: { code } });
@@ -92,6 +114,7 @@ describe('buildManualOrderMessage', () => {
       },
       android: {
         priority: 'high',
+        ttl: 3_600_000,
         notification: {
           channelId: 'manual_orders',
           sound: 'default',
@@ -123,6 +146,18 @@ describe('buildManualOrderMessage', () => {
     expect(message.data).toEqual({
       type: 'manual_order_confirmed',
       transaction_id: 'TRX-20261123-0123',
+    });
+  });
+});
+
+describe('buildManualOrderHandledMessage', () => {
+  it('is data-only, high priority, with the same 1 hour TTL', () => {
+    expect(buildManualOrderHandledMessage('TRX-20261123-0123')).toEqual({
+      data: {
+        type: 'manual_order_handled',
+        transaction_id: 'TRX-20261123-0123',
+      },
+      android: { priority: 'high', ttl: 3_600_000 },
     });
   });
 });
@@ -174,40 +209,159 @@ describe('NotificationsService', () => {
     });
   });
 
+  /** Recipient query, then the status check after sending. */
+  const recipients = (rows: object[], stillWaiting = true) => {
+    query
+      .mockResolvedValueOnce(rows)
+      .mockResolvedValueOnce(stillWaiting ? [{ waiting: 1 }] : []);
+  };
+  const sentTo = () =>
+    sendEachForMulticast.mock.calls.map(
+      ([m]: [{ tokens: string[]; data: { type: string } }]) => [
+        m.data.type,
+        m.tokens,
+      ],
+    );
+
   describe('notifyManualOrderConfirmed', () => {
-    it('sends only to active superadmins, never to admins even with a token', async () => {
-      query.mockResolvedValue([
-        row('superadmin', UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
-        row('admin', UserRole.ADMIN, UserStatus.ACTIVE, true),
-        row('deleted-admin', UserRole.ADMIN, UserStatus.INACTIVE, false),
-        row('profile-gone', UserRole.ADMIN, UserStatus.ACTIVE, false),
-        row('inactive-admin', UserRole.ADMIN, UserStatus.INACTIVE, true),
-        row('inactive-super', UserRole.SUPERADMIN, UserStatus.INACTIVE, false),
-        row('affiliator', UserRole.AFFILIATOR, UserStatus.ACTIVE, false),
-        row('super-aff', UserRole.SUPER_AFFILIATE, UserStatus.ACTIVE, false),
-        row('customer', UserRole.CUSTOMER, UserStatus.ACTIVE, false),
+    beforeEach(() => {
+      sendEachForMulticast.mockImplementation(
+        ({ tokens }: { tokens: string[] }) =>
+          Promise.resolve({ responses: tokens.map(() => ok) }),
+      );
+    });
+
+    it('On: only active superadmins, never admins with a token', async () => {
+      recipients([
+        superadmin(),
+        admin('admin', false, null),
+        {
+          ...superadmin('inactive-super'),
+          status: UserStatus.INACTIVE,
+        },
+        { ...admin('affiliator', false, null), role: UserRole.AFFILIATOR },
       ]);
-      sendEachForMulticast.mockResolvedValue({ responses: [ok, ok] });
 
       await create().notifyManualOrderConfirmed(ORDER);
 
       expect(sendEachForMulticast).toHaveBeenCalledTimes(1);
       expect(sendEachForMulticast).toHaveBeenCalledWith({
         ...buildManualOrderMessage(ORDER),
-        tokens: ['superadmin'],
+        tokens: ['root'],
       });
     });
 
+    it.each([
+      ['above', '50138.00'],
+      ['exactly', '50137.00'],
+    ])(
+      'Off with a limit %s coin_amount: only the holder, all phones',
+      async (_, limit) => {
+        recipients([
+          superadmin(),
+          admin('budi-1', true, limit),
+          admin('budi-2', true, limit),
+          admin('citra', false, limit),
+        ]);
+        await create().notifyManualOrderConfirmed(ORDER);
+        expect(sentTo()).toEqual([
+          ['manual_order_confirmed', ['budi-1', 'budi-2']],
+        ]);
+      },
+    );
+
+    it('Off with too small a limit: superadmins instead', async () => {
+      recipients([
+        superadmin(),
+        admin('budi', true, '50136.99'),
+        admin('citra', false, '50136.99'),
+      ]);
+      await create().notifyManualOrderConfirmed(ORDER);
+      expect(sentTo()).toEqual([['manual_order_confirmed', ['root']]]);
+    });
+
+    it('Off with a holder without a token: superadmins instead', async () => {
+      recipients([superadmin(), admin('citra', false, '999999.00')]);
+      await create().notifyManualOrderConfirmed(ORDER);
+      expect(sentTo()).toEqual([['manual_order_confirmed', ['root']]]);
+    });
+
+    it('a deactivated or deleted chosen admin counts as On', async () => {
+      // APPROVAL_HOLDER_SQL then yields no holder: is_holder false, no limit.
+      recipients([
+        superadmin(),
+        { ...admin('inactive', false, null), status: UserStatus.INACTIVE },
+        { ...admin('deleted', false, null), has_profile: false },
+      ]);
+      await create().notifyManualOrderConfirmed(ORDER);
+      expect(sentTo()).toEqual([['manual_order_confirmed', ['root']]]);
+    });
+
+    it('reads recipients, holder, limit and order status in one query', async () => {
+      recipients([superadmin()]);
+      await create().notifyManualOrderConfirmed(ORDER);
+      // The second one is the check after sending.
+      expect(query).toHaveBeenCalledTimes(2);
+      const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toContain(TAB_SQL.awaiting_confirmation);
+      expect(sql).toContain(APPROVAL_HOLDER_SQL);
+      expect(params).toEqual([ORDER.id]);
+    });
+
+    it('sends nothing once the order is no longer awaiting confirmation', async () => {
+      query.mockResolvedValue([]); // the recipient query matches no order
+      await create().notifyManualOrderConfirmed(ORDER);
+      expect(sendEachForMulticast).not.toHaveBeenCalled();
+    });
+
+    it('handled while the push was being sent: sends manual_order_handled after it', async () => {
+      recipients([superadmin()], false);
+      query.mockResolvedValueOnce([superadmin(), admin('budi', true, '1.00')]);
+      await create().notifyManualOrderConfirmed(ORDER);
+      expect(sentTo()).toEqual([
+        ['manual_order_confirmed', ['root']],
+        ['manual_order_handled', ['root', 'budi']],
+      ]);
+    });
+
+    it('still awaiting confirmation after sending: no manual_order_handled', async () => {
+      recipients([superadmin()]);
+      await create().notifyManualOrderConfirmed(ORDER);
+      expect(sentTo()).toEqual([['manual_order_confirmed', ['root']]]);
+    });
+
+    it('checks the status even when FCM failed: the push may have arrived', async () => {
+      recipients([superadmin()], false);
+      query.mockResolvedValueOnce([superadmin()]);
+      sendEachForMulticast.mockRejectedValueOnce(new Error('socket hang up'));
+      await create().notifyManualOrderConfirmed(ORDER);
+      expect(sentTo()).toEqual([
+        ['manual_order_confirmed', ['root']],
+        ['manual_order_handled', ['root']],
+      ]);
+    });
+
+    it('a failing status check after sending is logged, never thrown', async () => {
+      query
+        .mockResolvedValueOnce([superadmin()])
+        .mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        create().notifyManualOrderConfirmed(ORDER),
+      ).resolves.toBeUndefined();
+      expect(error).toHaveBeenCalled();
+      expect(sentTo()).toEqual([['manual_order_confirmed', ['root']]]);
+    });
+
+    it('a failing recipient query is logged, never thrown', async () => {
+      query.mockRejectedValue(new Error('db down'));
+      await expect(
+        create().notifyManualOrderConfirmed(ORDER),
+      ).resolves.toBeUndefined();
+      expect(error).toHaveBeenCalled();
+    });
+
     it('sends in batches of 500 tokens', async () => {
-      query.mockResolvedValue(
-        Array.from({ length: 1001 }, (_, i) =>
-          row(`t${i}`, UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
-        ),
-      );
-      sendEachForMulticast.mockImplementation(
-        ({ tokens }: { tokens: string[] }) =>
-          Promise.resolve({ responses: tokens.map(() => ok) }),
-      );
+      recipients(Array.from({ length: 1001 }, (_, i) => superadmin(`t${i}`)));
 
       await create().notifyManualOrderConfirmed(ORDER);
 
@@ -218,11 +372,7 @@ describe('NotificationsService', () => {
     });
 
     it('deletes tokens FCM reports as unregistered or invalid, and keeps the rest', async () => {
-      query.mockResolvedValue(
-        ['a', 'b', 'c', 'd'].map((t) =>
-          row(t, UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
-        ),
-      );
+      recipients(['a', 'b', 'c', 'd'].map((t) => superadmin(t)));
       sendEachForMulticast.mockResolvedValue({
         responses: [
           ok,
@@ -239,9 +389,7 @@ describe('NotificationsService', () => {
     });
 
     it('keeps tokens and does not throw on other FCM errors', async () => {
-      query.mockResolvedValue([
-        row('a', UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
-      ]);
+      recipients([superadmin('a')]);
       sendEachForMulticast.mockResolvedValue({
         responses: [fail('messaging/server-unavailable')],
       });
@@ -254,9 +402,7 @@ describe('NotificationsService', () => {
     });
 
     it('does not throw when the FCM call itself fails', async () => {
-      query.mockResolvedValue([
-        row('a', UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
-      ]);
+      recipients([superadmin('a')]);
       sendEachForMulticast.mockRejectedValue(new Error('socket hang up'));
 
       await expect(
@@ -269,6 +415,66 @@ describe('NotificationsService', () => {
     it('does not call FCM when nobody is registered', async () => {
       await create().notifyManualOrderConfirmed(ORDER);
       expect(sendEachForMulticast).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notifyManualOrderHandled', () => {
+    beforeEach(() => {
+      sendEachForMulticast.mockImplementation(
+        ({ tokens }: { tokens: string[] }) =>
+          Promise.resolve({ responses: tokens.map(() => ok) }),
+      );
+    });
+
+    it('goes data-only to every active superadmin and active admin, holder or not', async () => {
+      query.mockResolvedValue([
+        superadmin(),
+        admin('budi', true, '1.00'),
+        admin('citra', false, '1.00'),
+        { ...superadmin('inactive-super'), status: UserStatus.INACTIVE },
+        { ...admin('inactive', false, null), status: UserStatus.INACTIVE },
+        { ...admin('deleted', false, null), has_profile: false },
+        { ...admin('affiliator', false, null), role: UserRole.AFFILIATOR },
+      ]);
+      await create().notifyManualOrderHandled(ORDER.id);
+      expect(sendEachForMulticast).toHaveBeenCalledTimes(1);
+      const [[message]] = sendEachForMulticast.mock.calls as [[object]];
+      expect(message).toEqual({
+        ...buildManualOrderHandledMessage(ORDER.id),
+        tokens: ['root', 'budi', 'citra'],
+      });
+      expect(message).not.toHaveProperty('notification');
+      expect(message).not.toHaveProperty('android.notification');
+    });
+
+    it('cleans up dead tokens like the other push', async () => {
+      query.mockResolvedValue([superadmin('a'), superadmin('b')]);
+      sendEachForMulticast.mockResolvedValue({
+        responses: [ok, fail('messaging/registration-token-not-registered')],
+      });
+      await create().notifyManualOrderHandled(ORDER.id);
+      expect(remove).toHaveBeenCalledWith({ token: In(['b']) });
+    });
+
+    it.each([['FCM'], ['database']])(
+      'never throws when the %s fails',
+      async (what) => {
+        if (what === 'FCM') {
+          query.mockResolvedValue([superadmin()]);
+          sendEachForMulticast.mockRejectedValue(new Error('socket hang up'));
+        } else {
+          query.mockRejectedValue(new Error('db down'));
+        }
+        await expect(
+          create().notifyManualOrderHandled(ORDER.id),
+        ).resolves.toBeUndefined();
+        expect(error).toHaveBeenCalled();
+      },
+    );
+
+    it('is a no-op without credentials', async () => {
+      await create('').notifyManualOrderHandled(ORDER.id);
+      expect(query).not.toHaveBeenCalled();
     });
   });
 

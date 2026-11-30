@@ -16,6 +16,7 @@ import {
   InsufficientCoinLimitError,
   ManualTopupService,
 } from '../manual-topup/manual-topup.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PROVIDER_TOP_UP_PORT } from '../provider/provider-top-up.port';
 import type {
   InjectCoinResult,
@@ -101,6 +102,7 @@ export class ManualOrdersService {
     private readonly manualTopupService: ManualTopupService,
     private readonly topupService: TopupService,
     private readonly transactionsService: TransactionsService,
+    private readonly notificationsService: NotificationsService,
   ) {}
 
   async list(params: {
@@ -233,6 +235,12 @@ export class ManualOrdersService {
       };
     }
 
+    // Success or unknown: the order is done with. Refused: back to "Perlu
+    // dicek", its notification stays. Never throws; not awaited (FCM latency).
+    if (!result.rejected) {
+      void this.notificationsService.notifyManualOrderHandled(id);
+    }
+
     if (result.success) {
       await this.afterSend(id, 'recording the send', () =>
         this.transactionsService.markProviderResult(id, result),
@@ -335,6 +343,7 @@ export class ManualOrdersService {
         'ORDER_NOT_REJECTABLE',
       );
     }
+    void this.notificationsService.notifyManualOrderHandled(id);
     return this.findOne(id);
   }
 

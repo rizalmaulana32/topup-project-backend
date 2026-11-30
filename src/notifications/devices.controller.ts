@@ -17,16 +17,16 @@ import { NotificationsService } from './notifications.service';
 
 type AdminRequest = Request & { user: AuthenticatedUser };
 
-/** FCM tokens of the admin mobile app, superadmin only (only superadmins get manual-order pushes); the owner is always the caller. */
+/** FCM tokens of the admin mobile app, superadmin and admin; the owner is always the caller. Who gets a push is decided when sending (NotificationsService). */
 @ApiTags('admin-devices')
 @ApiBearerAuth()
 @ApiForbiddenResponse({
   description:
-    'Role other than superadmin; or `{ statusCode: 403, code: "ADMIN_INACTIVE", message }` when the superadmin account is inactive',
+    'Role other than superadmin/admin; or `{ statusCode: 403, code: "ADMIN_INACTIVE", message }` when the account is inactive or the admin profile was deleted',
 })
 @Controller('admin/devices')
 @UseGuards(JwtAuthGuard, RolesGuard, ActiveAdminGuard)
-@Roles(UserRole.SUPERADMIN)
+@Roles(UserRole.SUPERADMIN, UserRole.ADMIN)
 export class DevicesController {
   constructor(private readonly notificationsService: NotificationsService) {}
 

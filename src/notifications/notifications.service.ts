@@ -9,9 +9,16 @@ import {
 } from 'firebase-admin/messaging';
 import { In, Repository } from 'typeorm';
 import {
+  ADMIN_ACCOUNT_SQL,
+  AdminAccountRow,
+  isActiveAdmin,
+} from '../auth/active-admin.guard';
+import { APPROVAL_HOLDER_SQL } from '../settings/approval-holder';
+import {
   ManualPaymentMethod,
   PaymentMethod,
 } from '../transactions/entities/transaction.entity';
+import { TAB_SQL } from '../transactions/manual-order.util';
 import { UserRole, UserStatus } from '../users/entities/user.entity';
 import { DeviceToken } from './entities/device-token.entity';
 
@@ -39,6 +46,13 @@ const DEAD_TOKEN_CODES = new Set([
 ]);
 
 const FCM_BATCH_SIZE = 500;
+
+/**
+ * Both pushes (FCM's default is 4 weeks: a phone coming back online would
+ * show an order handled long ago). `handled` is always sent after
+ * `confirmed`, so with one TTL it never expires first.
+ */
+const PUSH_TTL_MS = 3_600_000;
 
 /** Never includes the value: JSON.parse errors quote the input. */
 const INVALID_ACCOUNT = 'FIREBASE_SERVICE_ACCOUNT_JSON is invalid';
@@ -87,6 +101,7 @@ export function buildManualOrderMessage(
     data: { type: 'manual_order_confirmed', transaction_id: order.id },
     android: {
       priority: 'high',
+      ttl: PUSH_TTL_MS,
       // The app clears the tray entry by this tag once the order is handled;
       // a second push for the same order replaces it instead of stacking.
       notification: {
@@ -95,6 +110,16 @@ export function buildManualOrderMessage(
         tag: order.id,
       },
     },
+  };
+}
+
+/** Data-only (nothing to show): the app removes the order's notification from the tray. */
+export function buildManualOrderHandledMessage(
+  id: string,
+): Omit<MulticastMessage, 'tokens'> {
+  return {
+    data: { type: 'manual_order_handled', transaction_id: id },
+    android: { priority: 'high', ttl: PUSH_TTL_MS },
   };
 }
 
@@ -151,14 +176,57 @@ export class NotificationsService {
     await this.deviceTokens.delete({ userId, token });
   }
 
+  /** "Perlu dicek": to whoever approves right now. Never throws. */
   async notifyManualOrderConfirmed(order: ManualOrderNotice): Promise<void> {
     if (!this.messaging) return;
     try {
-      const tokens = await this.findRecipientTokens();
-      const message = buildManualOrderMessage(order);
+      const tokens = await this.findConfirmedRecipients(order.id);
+      if (tokens.length === 0) return;
+      await this.send(order.id, buildManualOrderMessage(order), tokens);
+      // Handled while this was on its way: its "handled" push may have
+      // arrived first, so send it again now that this one is out.
+      const waiting = await this.deviceTokens.query<unknown[]>(
+        `SELECT 1 FROM transactions t WHERE t.id = $1 AND ${TAB_SQL.awaiting_confirmation}`,
+        [order.id],
+      );
+      if (waiting.length === 0) await this.notifyManualOrderHandled(order.id);
+    } catch (error) {
+      this.logFailure(order.id, error);
+    }
+  }
+
+  /**
+   * Clears the order's notification from every admin phone. To all of them,
+   * On or Off: whoever was just replaced still has it. Never throws.
+   */
+  async notifyManualOrderHandled(id: string): Promise<void> {
+    if (!this.messaging) return;
+    try {
+      const rows = await this.deviceTokens.query<
+        (AdminAccountRow & { token: string })[]
+      >(
+        `SELECT dt.token, ${ADMIN_ACCOUNT_SQL} JOIN device_tokens dt ON dt.user_id = u.id`,
+      );
+      await this.send(
+        id,
+        buildManualOrderHandledMessage(id),
+        rows.filter(isActiveAdmin).map((row) => row.token),
+      );
+    } catch (error) {
+      this.logFailure(id, error);
+    }
+  }
+
+  /** In batches, dropping dead tokens. Logs instead of throwing. */
+  private async send(
+    id: string,
+    message: Omit<MulticastMessage, 'tokens'>,
+    tokens: string[],
+  ): Promise<void> {
+    try {
       for (let i = 0; i < tokens.length; i += FCM_BATCH_SIZE) {
         const batch = tokens.slice(i, i + FCM_BATCH_SIZE);
-        const { responses } = await this.messaging.sendEachForMulticast({
+        const { responses } = await this.messaging!.sendEachForMulticast({
           ...message,
           tokens: batch,
         });
@@ -171,29 +239,60 @@ export class NotificationsService {
         const failed = responses.filter((r) => !r.success).length - dead.length;
         if (failed > 0) {
           this.logger.warn(
-            `FCM: ${failed} of ${batch.length} notifications for ${order.id} failed`,
+            `FCM: ${failed} of ${batch.length} notifications for ${id} failed`,
           );
         }
       }
     } catch (error) {
-      this.logger.error(
-        `FCM notification for ${order.id} failed: ${(error as Error).message}`,
-      );
+      this.logFailure(id, error);
     }
   }
 
-  /** Only active superadmins approve manual orders, so only they get the push. */
-  private async findRecipientTokens(): Promise<string[]> {
-    const rows = await this.deviceTokens.query<
-      { token: string; role: UserRole; status: UserStatus }[]
-    >(
-      `SELECT dt.token, u.role, u.status FROM device_tokens dt JOIN users u ON u.id = dt.user_id`,
+  private logFailure(id: string, error: unknown): void {
+    this.logger.error(
+      `FCM notification for ${id} failed: ${(error as Error).message}`,
     );
-    return rows
-      .filter(
-        (row) =>
-          row.role === UserRole.SUPERADMIN && row.status === UserStatus.ACTIVE,
-      )
-      .map((row) => row.token);
+  }
+
+  /**
+   * On: active superadmins. Off: only the approval holder, unless their
+   * coin_limit is below coin_amount or they have no token - then superadmins,
+   * so the order isn't left to nobody. Order status, holder, limit and tokens
+   * come from one query: a switch meanwhile can't produce a mixed answer.
+   * No rows when the order is no longer awaiting confirmation.
+   */
+  private async findConfirmedRecipients(id: string): Promise<string[]> {
+    const rows = await this.deviceTokens.query<
+      {
+        token: string;
+        role: UserRole;
+        status: UserStatus;
+        is_holder: boolean;
+        holder_limit: string | null;
+        coin_amount: string;
+      }[]
+    >(
+      `SELECT dt.token, u.role, u.status, t.coin_amount,
+         u.id IS NOT DISTINCT FROM h.user_id AS is_holder, h.coin_limit AS holder_limit
+       FROM transactions t
+       CROSS JOIN device_tokens dt
+       JOIN users u ON u.id = dt.user_id
+       LEFT JOIN (${APPROVAL_HOLDER_SQL}) h ON true
+       WHERE t.id = $1 AND ${TAB_SQL.awaiting_confirmation}`,
+      [id],
+    );
+    const holder = rows.filter(
+      (row) =>
+        row.is_holder && Number(row.holder_limit) >= Number(row.coin_amount),
+    );
+    const recipients =
+      holder.length > 0
+        ? holder
+        : rows.filter(
+            (row) =>
+              row.role === UserRole.SUPERADMIN &&
+              row.status === UserStatus.ACTIVE,
+          );
+    return recipients.map((row) => row.token);
   }
 }

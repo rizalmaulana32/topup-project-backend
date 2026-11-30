@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'crypto';
 import * as ExcelJS from 'exceljs';
+import { ConfigService } from '@nestjs/config';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
 import * as bcrypt from 'bcrypt';
@@ -14,12 +15,16 @@ import { DataSource, FindOneOptions, Repository } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { AdminProfile } from '../src/manual-topup/entities/admin-profile.entity';
 import { ManualCheckoutService } from '../src/manual-orders/manual-checkout.service';
+import { DeviceToken } from '../src/notifications/entities/device-token.entity';
 import { NotificationsService } from '../src/notifications/notifications.service';
 import { PlatformSettings } from '../src/settings/entities/platform-settings.entity';
 import { SettingsService } from '../src/settings/settings.service';
 import { TopupService } from '../src/topup/topup.service';
 import { TransactionsService } from '../src/transactions/transactions.service';
-import { Transaction } from '../src/transactions/entities/transaction.entity';
+import {
+  PaymentMethod,
+  Transaction,
+} from '../src/transactions/entities/transaction.entity';
 import {
   InjectCoinParams,
   InjectCoinResult,
@@ -57,6 +62,7 @@ describe('Manual orders (e2e)', () => {
   };
   const notifier = {
     notifyManualOrderConfirmed: jest.fn(),
+    notifyManualOrderHandled: jest.fn(),
     registerDevice: jest.fn(),
     unregisterDevice: jest.fn(),
   };
@@ -179,6 +185,7 @@ describe('Manual orders (e2e)', () => {
         ),
     );
     notifier.notifyManualOrderConfirmed.mockReset();
+    notifier.notifyManualOrderHandled.mockReset();
   });
 
   afterAll(async () => {
@@ -1522,29 +1529,29 @@ describe('Manual orders (e2e)', () => {
   });
 
   describe('admin devices', () => {
-    it('registers and unregisters push tokens for superadmins only', async () => {
-      for (const path of ['', '/unregister']) {
+    it('registers and unregisters push tokens of superadmins and admins (even while On)', async () => {
+      notifier.registerDevice.mockReset();
+      notifier.unregisterDevice.mockReset();
+      for (const auth of [asSuperadmin, asAdmin]) {
         await http()
-          .post(`/api/v1/admin/devices${path}`)
-          .set(asAdmin)
-          .send({ token: 'admin-phone' })
-          .expect(403);
+          .post('/api/v1/admin/devices')
+          .set(auth)
+          .send({ token: 'phone' })
+          .expect(201);
+        await http()
+          .post('/api/v1/admin/devices/unregister')
+          .set(auth)
+          .send({ token: 'phone' })
+          .expect(201);
       }
-      expect(notifier.registerDevice).not.toHaveBeenCalled();
-      expect(notifier.unregisterDevice).not.toHaveBeenCalled();
-
-      await http()
-        .post('/api/v1/admin/devices')
-        .set(asSuperadmin)
-        .send({ token: 'root-phone' })
-        .expect(201);
-      await http()
-        .post('/api/v1/admin/devices/unregister')
-        .set(asSuperadmin)
-        .send({ token: 'root-phone' })
-        .expect(201);
-      expect(notifier.registerDevice).toHaveBeenCalledTimes(1);
-      expect(notifier.unregisterDevice).toHaveBeenCalledTimes(1);
+      expect(notifier.registerDevice.mock.calls).toEqual([
+        ['1', 'phone', undefined],
+        [adminUserId, 'phone', undefined],
+      ]);
+      expect(notifier.unregisterDevice.mock.calls).toEqual([
+        ['1', 'phone'],
+        [adminUserId, 'phone'],
+      ]);
     });
   });
 
@@ -2492,7 +2499,194 @@ describe('Manual orders (e2e)', () => {
           expect(codeOf(again)).toBe('ORDER_ALREADY_HANDLED');
         });
       });
-      // delegation tests continue here
+      describe('manual_order_handled', () => {
+        beforeEach(() => delegate(budiId));
+        const handled = notifier.notifyManualOrderHandled;
+
+        it.each([['superadmin'], ['holder']])(
+          'is sent after reject and a successful approve by the %s',
+          async (who) => {
+            const auth = who === 'holder' ? asAdmin : asSuperadmin;
+            const a = await order();
+            await reject(a.id, auth).expect(201);
+            expect(handled.mock.calls).toEqual([[a.id]]);
+            const b = await order();
+            await approve(b.id, auth).expect(201);
+            expect(handled.mock.calls).toEqual([[a.id], [b.id]]);
+          },
+        );
+
+        it('is sent when the outcome is unknown, even if recording it fails', async () => {
+          const a = await order();
+          injectCoin.mockResolvedValueOnce({
+            success: false,
+            response: 'timeout',
+          });
+          await approve(a.id).expect(502);
+          expect(handled.mock.calls).toEqual([[a.id]]);
+
+          const b = await order();
+          injectCoin.mockRejectedValueOnce(new Error('socket hang up'));
+          const record = jest
+            .spyOn(app.get(TransactionsService), 'markProviderResult')
+            .mockRejectedValueOnce(new Error('connection reset'));
+          try {
+            await approve(b.id).expect(500);
+          } finally {
+            record.mockRestore();
+          }
+          expect(handled.mock.calls).toEqual([[a.id], [b.id]]);
+        });
+
+        it('is not sent when the provider refuses, nor for a lost or refused request', async () => {
+          const o = await order();
+          injectCoin.mockResolvedValueOnce({
+            success: false,
+            rejected: true,
+            response: 'banned',
+          });
+          await approve(o.id).expect(502);
+          await setLimit(budiId, 0);
+          await approve(o.id, asAdmin).expect(400);
+          expect(handled).not.toHaveBeenCalled();
+          await reject(o.id).expect(201);
+          await reject(o.id).expect(409);
+          expect(handled).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      /** The real service against real SQL; only FCM itself is faked. */
+      describe('push recipients (real queries)', () => {
+        const sent: [string, string[]][] = [];
+        let during: () => Promise<unknown> = () => Promise.resolve();
+        let push: NotificationsService;
+
+        beforeAll(async () => {
+          push = new NotificationsService(
+            dataSource.getRepository(DeviceToken),
+            { get: () => undefined } as unknown as ConfigService,
+          );
+          Object.assign(push, {
+            messaging: {
+              sendEachForMulticast: async (message: {
+                data: { type: string };
+                tokens: string[];
+              }) => {
+                sent.push([message.data.type, [...message.tokens].sort()]);
+                await during();
+                return {
+                  responses: message.tokens.map(() => ({ success: true })),
+                };
+              },
+            },
+          });
+          for (const [userId, token] of [
+            [superadminId, 'root'],
+            [super2Id, 'root2'],
+            [adminUserId, 'budi'],
+            [citraUserId, 'citra'],
+          ]) {
+            await push.registerDevice(userId, token);
+          }
+        });
+        afterAll(() => dataSource.query(`DELETE FROM device_tokens`));
+        beforeEach(() => {
+          sent.length = 0;
+          during = () => Promise.resolve();
+        });
+        const notify = async (o: { id: string }) => {
+          await push.notifyManualOrderConfirmed({
+            id: o.id,
+            grossAmount: '50001.00',
+            targetUserId: '1',
+            paymentMethod: PaymentMethod.MANUAL_QRIS,
+          });
+          return sent;
+        };
+        const ROOTS = ['manual_order_confirmed', ['root', 'root2']];
+        const HANDLED = [
+          'manual_order_handled',
+          ['budi', 'citra', 'root', 'root2'],
+        ];
+
+        it('On: superadmins', async () => {
+          expect(await notify(await order())).toEqual([ROOTS]);
+        });
+
+        it('Off: the holder with exactly enough limit; one coin short: superadmins', async () => {
+          const o = await order();
+          await delegate(budiId);
+          await setLimit(budiId, o.coin);
+          expect(await notify(o)).toEqual([
+            ['manual_order_confirmed', ['budi']],
+          ]);
+          sent.length = 0;
+          await setLimit(budiId, o.coin - 1);
+          expect(await notify(o)).toEqual([ROOTS]);
+        });
+
+        it('Off with a holder without a token: superadmins', async () => {
+          await setLimit(citraId, 100000);
+          await push.unregisterDevice(citraUserId, 'citra');
+          await delegate(citraId);
+          expect(await notify(await order())).toEqual([ROOTS]);
+          await push.registerDevice(citraUserId, 'citra');
+        });
+
+        it('a deactivated or deleted holder counts as On, and is no handled recipient', async () => {
+          const gone = await newAdmin('Hilang');
+          await setLimit(gone.profileId, 100000);
+          await push.registerDevice(gone.userId, 'gone');
+          await delegate(gone.profileId);
+          const o = await order();
+          const status = (value: string) =>
+            dataSource.query(`UPDATE users SET status = $2 WHERE id = $1`, [
+              gone.userId,
+              value,
+            ]);
+          await status('inactive');
+          expect(await notify(o)).toEqual([ROOTS]);
+          await status('active');
+          sent.length = 0;
+          await removeAdmin(gone.profileId);
+          expect(await notify(o)).toEqual([ROOTS]);
+          sent.length = 0;
+          await push.notifyManualOrderHandled(o.id);
+          expect(sent).toEqual([HANDLED]);
+        });
+
+        it('sends nothing for an order already handled or not confirmed', async () => {
+          const done = await order();
+          await reject(done.id).expect(201);
+          expect(await notify(done)).toEqual([]);
+          expect(await notify(await order({ confirmed: false }))).toEqual([]);
+        });
+
+        it.each(['approve', 'reject'])(
+          '%s while the push is on its way: handled follows it, to everyone',
+          async (action) => {
+            await delegate(budiId);
+            const o = await order();
+            during = async () => {
+              during = () => Promise.resolve();
+              await (action === 'approve' ? approve : reject)(o.id).expect(201);
+            };
+            expect(await notify(o)).toEqual([
+              ['manual_order_confirmed', ['budi']],
+              HANDLED,
+            ]);
+          },
+        );
+
+        it('a holder switched while the push is on its way does not add recipients', async () => {
+          await delegate(budiId);
+          const o = await order();
+          during = () => delegate(citraId);
+          expect(await notify(o)).toEqual([
+            ['manual_order_confirmed', ['budi']],
+          ]);
+        });
+      });
     });
   });
 
