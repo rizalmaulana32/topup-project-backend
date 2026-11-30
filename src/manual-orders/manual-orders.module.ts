@@ -8,6 +8,8 @@ import { SettingsModule } from '../settings/settings.module';
 import { TopupModule } from '../topup/topup.module';
 import { Transaction } from '../transactions/entities/transaction.entity';
 import { TransactionsModule } from '../transactions/transactions.module';
+import { ApprovalDelegationController } from './approval-delegation.controller';
+import { ApprovalDelegationService } from './approval-delegation.service';
 import { ManualCheckoutController } from './manual-checkout.controller';
 import { ManualCheckoutService } from './manual-checkout.service';
 import { ManualOrdersController } from './manual-orders.controller';
@@ -25,7 +27,15 @@ import { ManualOrdersService } from './manual-orders.service';
     TransactionsModule,
     TypeOrmModule.forFeature([Transaction]),
   ],
-  controllers: [ManualCheckoutController, ManualOrdersController],
-  providers: [ManualCheckoutService, ManualOrdersService],
+  controllers: [
+    ManualCheckoutController,
+    ManualOrdersController,
+    ApprovalDelegationController,
+  ],
+  providers: [
+    ManualCheckoutService,
+    ManualOrdersService,
+    ApprovalDelegationService,
+  ],
 })
 export class ManualOrdersModule {}

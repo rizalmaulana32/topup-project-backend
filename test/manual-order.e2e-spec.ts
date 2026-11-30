@@ -15,6 +15,8 @@ import { AppModule } from '../src/app.module';
 import { AdminProfile } from '../src/manual-topup/entities/admin-profile.entity';
 import { ManualCheckoutService } from '../src/manual-orders/manual-checkout.service';
 import { NotificationsService } from '../src/notifications/notifications.service';
+import { PlatformSettings } from '../src/settings/entities/platform-settings.entity';
+import { SettingsService } from '../src/settings/settings.service';
 import { TopupService } from '../src/topup/topup.service';
 import { TransactionsService } from '../src/transactions/transactions.service';
 import { Transaction } from '../src/transactions/entities/transaction.entity';
@@ -1970,6 +1972,207 @@ describe('Manual orders (e2e)', () => {
           manual_status: 'rejected',
         },
       });
+    });
+
+    describe('approval delegation', () => {
+      type Delegation = {
+        admin: { profile_id: string; name: string; coin_limit: string } | null;
+      };
+      const url = '/api/v1/admin/approval-delegation';
+      const put = (body: object, auth = asSuperadmin) =>
+        http().put(url).set(auth).send(body);
+      /** Off with this admin, or On with null. */
+      const delegate = (admin_profile_id: string | null) =>
+        put({ admin_profile_id }).expect(200);
+      const current = async () =>
+        (
+          (await http().get(url).set(asSuperadmin).expect(200))
+            .body as Body<Delegation>
+        ).data.admin;
+      const codeOf = (res: { body: unknown }) => (res.body as ErrorBody).code;
+
+      let budiId: string;
+      let citraId: string;
+      let citraUserId: string;
+      const asCitra = { Authorization: '' };
+      const setLimit = (id: string, limit: number) =>
+        dataSource.query(
+          `UPDATE admin_profiles SET coin_limit = $2, total_coin_sent = 0 WHERE id = $1`,
+          [id, limit],
+        );
+      const newAdmin = async (name: string) => {
+        const users = dataSource.getRepository(User);
+        const email = `${name.toLowerCase()}.delegation.e2e@example.com`;
+        const user = await users.save(
+          users.create({
+            name,
+            email,
+            passwordHash: await bcrypt.hash('secret-password', 4),
+            role: UserRole.ADMIN,
+            status: UserStatus.ACTIVE,
+          }),
+        );
+        const saved = await dataSource.getRepository(AdminProfile).save({
+          userId: user.id,
+          coinLimit: '0.00',
+          totalCoinSent: '0.00',
+          createdBy: superadminId,
+        });
+        return {
+          userId: user.id,
+          profileId: saved.id,
+          auth: {
+            Authorization: `Bearer ${await login(email, 'secret-password')}`,
+          },
+        };
+      };
+      const removeAdmin = (id: string) =>
+        http()
+          .delete(`/api/v1/admin/manual-admins/${id}`)
+          .set(asSuperadmin)
+          .expect(200);
+
+      beforeAll(async () => {
+        const citra = await newAdmin('Citra');
+        citraId = citra.profileId;
+        citraUserId = citra.userId;
+        asCitra.Authorization = citra.auth.Authorization;
+        [{ id: budiId }] = await dataSource.query<{ id: string }[]>(
+          `SELECT id FROM admin_profiles WHERE user_id = $1`,
+          [adminUserId],
+        );
+      });
+      beforeEach(async () => {
+        await setLimit(budiId, 100000);
+        await setLimit(citraId, 0);
+      });
+      afterEach(() => delegate(null));
+
+      describe('GET/PUT admin/approval-delegation', () => {
+        it('starts On', async () => {
+          expect(await current()).toBeNull();
+        });
+
+        it('picks an admin, switches to another (limit 0 allowed), and back On', async () => {
+          const picked = await delegate(budiId);
+          expect((picked.body as Body<Delegation>).data).toEqual({
+            admin: {
+              profile_id: budiId,
+              name: 'Admin Budi',
+              coin_limit: '100000.00',
+            },
+          });
+          expect(await current()).toMatchObject({ profile_id: budiId });
+
+          const switched = await delegate(citraId);
+          expect((switched.body as Body<Delegation>).data).toEqual({
+            admin: { profile_id: citraId, name: 'Citra', coin_limit: '0.00' },
+          });
+
+          const on = await delegate(null);
+          expect((on.body as Body<Delegation>).data).toEqual({ admin: null });
+          expect(await current()).toBeNull();
+        });
+
+        it.each([
+          [{}],
+          [{ admin_profile_id: '' }],
+          [{ admin_profile_id: 'abc' }],
+          [{ admin_profile_id: '-1' }],
+          [{ admin_profile_id: 1 }],
+          [{ admin_profile_id: ['1'] }],
+          [{ admin_profile_id: '9'.repeat(30) }],
+        ])('refuses %j with 400 and keeps the choice', async (body) => {
+          await delegate(budiId);
+          await put(body).expect(400);
+          expect(await current()).toMatchObject({ profile_id: budiId });
+        });
+
+        it('refuses an unknown, deleted or inactive admin with APPROVAL_ADMIN_INVALID', async () => {
+          await delegate(budiId);
+          const deleted = await newAdmin('Dihapus');
+          await removeAdmin(deleted.profileId);
+          const inactive = await newAdmin('Nonaktif');
+          await dataSource.query(
+            `UPDATE users SET status = 'inactive' WHERE id = $1`,
+            [inactive.userId],
+          );
+          for (const id of ['999999', deleted.profileId, inactive.profileId]) {
+            const res = await put({ admin_profile_id: id }).expect(400);
+            expect(codeOf(res)).toBe('APPROVAL_ADMIN_INVALID');
+          }
+          expect(await current()).toMatchObject({ profile_id: budiId });
+        });
+
+        it('is superadmin-only', async () => {
+          await delegate(budiId);
+          await http().get(url).set(asAdmin).expect(403);
+          await put({ admin_profile_id: null }, asAdmin).expect(403);
+          expect(await current()).toMatchObject({ profile_id: budiId });
+        });
+
+        it('goes back On by itself when the chosen admin is deleted or inactive', async () => {
+          const gone = await newAdmin('Pergi');
+          await delegate(gone.profileId);
+          await removeAdmin(gone.profileId);
+          expect(await current()).toBeNull();
+
+          await delegate(citraId);
+          const setStatus = (status: string) =>
+            dataSource.query(`UPDATE users SET status = $2 WHERE id = $1`, [
+              citraUserId,
+              status,
+            ]);
+          await setStatus('inactive');
+          expect(await current()).toBeNull();
+          await setStatus('active');
+        });
+
+        it('PATCH admin/settings never changes the choice, even one made while it runs', async () => {
+          const patch = () =>
+            http()
+              .patch('/api/v1/admin/settings')
+              .set(asSuperadmin)
+              .send({ minimum_withdrawal_amount: 100001 })
+              .expect(200);
+          await delegate(budiId);
+          await patch();
+          expect(await current()).toMatchObject({ profile_id: budiId });
+
+          // update() reads the row, the choice changes, then it saves the stale row.
+          const settings = app.get(SettingsService);
+          const real = settings.get.bind(
+            settings,
+          ) as () => Promise<PlatformSettings>;
+          let stale = true;
+          const spy = jest
+            .spyOn(settings, 'get')
+            .mockImplementation(async () => {
+              const row = await real();
+              if (stale) {
+                stale = false;
+                await delegate(citraId);
+              }
+              return row;
+            });
+          try {
+            await patch();
+          } finally {
+            spy.mockRestore();
+          }
+          expect(await current()).toMatchObject({ profile_id: citraId });
+        });
+
+        it('two PUTs at once leave exactly one holder', async () => {
+          const both = await Promise.all([
+            put({ admin_profile_id: budiId }),
+            put({ admin_profile_id: citraId }),
+          ]);
+          expect(both.map((r) => r.status)).toEqual([200, 200]);
+          expect([budiId, citraId]).toContain((await current())?.profile_id);
+        });
+      });
+      // delegation tests continue here
     });
   });
 

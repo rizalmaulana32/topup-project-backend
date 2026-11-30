@@ -180,6 +180,20 @@ export class PlatformSettings {
   })
   approvalWhatsappNumber: string;
 
+  /**
+   * The admin approving manual orders; null = only superadmins (see
+   * approval-holder.ts for who counts). `update: false`: SettingsService.update
+   * saves a row it read earlier and must never overwrite a choice made
+   * meanwhile. Written only by PUT /admin/approval-delegation.
+   */
+  @Column({
+    name: 'approval_admin_profile_id',
+    type: 'bigint',
+    nullable: true,
+    update: false,
+  })
+  approvalAdminProfileId: string | null;
+
   @UpdateDateColumn({ name: 'updated_at' })
   updatedAt: Date;
 }
