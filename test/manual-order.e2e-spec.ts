@@ -1026,6 +1026,58 @@ describe('Manual orders (e2e)', () => {
       expect((res.body as Body).data.unique_code).toBe(7);
     });
 
+    it('still adds a unique code at exactly Rp 300.000', async () => {
+      const data = (
+        (
+          await checkout({ amount: 300000, target_user_id: '2000901' }).expect(
+            201,
+          )
+        ).body as Body
+      ).data;
+      const code = data.unique_code as number;
+      expect(code).toBeGreaterThanOrEqual(1);
+      expect(code).toBeLessThanOrEqual(100);
+      expect(data.gross_amount).toBe((300000 + code).toFixed(2));
+      expect(data.coin_amount).toBe((300000 + code).toFixed(2));
+    });
+
+    it.each([
+      [300001, '2000902'],
+      [500000, '2000903'],
+    ])(
+      'adds no unique code above Rp 300.000 (%i)',
+      async (amount, targetUserId) => {
+        const data = (
+          (await checkout({ amount, target_user_id: targetUserId }).expect(201))
+            .body as Body
+        ).data;
+        expect(data.unique_code).toBeNull();
+        expect(data.gross_amount).toBe(amount.toFixed(2));
+        // Margin 0; the seeded bonus tiers still apply, the code does not.
+        expect(data.coin_amount).toBe(
+          (amount + Number(data.bonus_coin)).toFixed(2),
+        );
+        const [row] = await dataSource.query<{ unique_code: number | null }[]>(
+          `SELECT unique_code FROM transactions WHERE id = $1`,
+          [data.transaction_id],
+        );
+        expect(row.unique_code).toBeNull();
+      },
+    );
+
+    it('never runs out of codes above Rp 300.000', async () => {
+      await fillCodes(500000, []);
+      const data = (
+        (
+          await checkout({ amount: 500000, target_user_id: '2000904' }).expect(
+            201,
+          )
+        ).body as Body
+      ).data;
+      expect(data.unique_code).toBeNull();
+      expect(data.gross_amount).toBe('500000.00');
+    });
+
     it('rejects a second running order for the same Momo ID with 409 ACTIVE_MANUAL_ORDER', async () => {
       const first = await checkout({
         amount: 50000,

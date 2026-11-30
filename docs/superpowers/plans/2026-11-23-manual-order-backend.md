@@ -19,6 +19,7 @@
 - Money/coin as decimal strings (`"50137.00"`), `unique_code` integer, times ISO 8601.
 - `MANUAL_ORDER_EXPIRY_MINUTES = 10` (constant), handling window 24 h, unique code 1–500, max 5 bank accounts, `reject_reason` ≤ 200 chars.
 - Pricing: `calculateCustomAmountPricing(amount, tiers, marginRate, false)`; `gross_amount = amount + unique_code`; `coin_amount = pricing.coinAmount + unique_code`; `bonus_coin = pricing.bonusCoin`.
+- Unique code (§5.1, updated 2026-11-30): 1–100 in one global sequence, only for `amount` ≤ Rp 300.000. Above Rp 300.000 there is no unique code: `unique_code` null, `gross_amount = amount`, `coin_amount = pricing.coinAmount`, and `UNIQUE_CODE_EXHAUSTED` cannot happen.
 - Manual orders never call LinkQu and never credit platform revenue/balance.
 - LinkQu paths (checkout-custom, webhook, `TransactionReconciliationService`, platform balance) keep their behaviour; existing tests pass unchanged.
 - Time windows on `transactions.created_at` (a `timestamp` without time zone) are compared in SQL against `now()`; never pass JS `Date`s into those WHERE clauses.

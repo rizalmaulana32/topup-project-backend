@@ -37,6 +37,7 @@ import {
   manualExpiresAt,
   manualOrderPricing,
   MAX_UNIQUE_CODE,
+  needsUniqueCode,
   newPaymentToken,
   paymentTokenMatches,
   pickUniqueCode,
@@ -129,36 +130,16 @@ export class ManualCheckoutService {
         );
       }
 
-      const taken = await manager.query<{ code: number }[]>(
-        `SELECT (t.gross_amount - $1)::int AS code
-         FROM transactions t
-         WHERE ${MANUAL_SQL} AND ${LIVE_FOR_CODE_SQL}
-           AND t.gross_amount BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
-        [dto.amount],
-      );
-      // Global sequence: the newest manual order's code + 1 (§5.1, 2026-11-27).
-      const [last] = await manager.query<{ unique_code: number }[]>(
-        `SELECT t.unique_code FROM transactions t
-         WHERE ${MANUAL_SQL} AND t.unique_code IS NOT NULL
-         ORDER BY t.created_at DESC LIMIT 1`,
-      );
-      const uniqueCode = pickUniqueCode(
-        taken.map((row) => row.code),
-        last?.unique_code ?? null,
-      );
-      if (uniqueCode === null) {
-        throw codedError(
-          HttpStatus.SERVICE_UNAVAILABLE,
-          'UNIQUE_CODE_EXHAUSTED',
-          `No unique code left for amount ${dto.amount}; try a slightly different amount`,
-        );
-      }
+      // Above Rp 300.000 no code (§5.1, 2026-11-30): gross_amount = amount.
+      const uniqueCode = needsUniqueCode(dto.amount)
+        ? await this.pickCode(manager, dto.amount)
+        : null;
 
       const pricing = manualOrderPricing(
         dto.amount,
         tiers,
         marginRate,
-        uniqueCode,
+        uniqueCode ?? 0,
       );
       return insertWithOrderId(manager, Transaction, 'TRX', {
         productId: null,
@@ -194,6 +175,38 @@ export class ManualCheckoutService {
       expires_at: manualExpiresAt(order.createdAt),
       manual_payment: order.manualPaymentSnapshot,
     };
+  }
+
+  /** Next free code for this amount; 503 when all 100 totals are in use. Call under the checkout lock. */
+  private async pickCode(
+    manager: EntityManager,
+    amount: number,
+  ): Promise<number> {
+    const taken = await manager.query<{ code: number }[]>(
+      `SELECT (t.gross_amount - $1)::int AS code
+       FROM transactions t
+       WHERE ${MANUAL_SQL} AND ${LIVE_FOR_CODE_SQL}
+         AND t.gross_amount BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
+      [amount],
+    );
+    // Global sequence: the newest manual order's code + 1 (§5.1, 2026-11-27).
+    const [last] = await manager.query<{ unique_code: number }[]>(
+      `SELECT t.unique_code FROM transactions t
+       WHERE ${MANUAL_SQL} AND t.unique_code IS NOT NULL
+       ORDER BY t.created_at DESC LIMIT 1`,
+    );
+    const code = pickUniqueCode(
+      taken.map((row) => row.code),
+      last?.unique_code ?? null,
+    );
+    if (code === null) {
+      throw codedError(
+        HttpStatus.SERVICE_UNAVAILABLE,
+        'UNIQUE_CODE_EXHAUSTED',
+        `No unique code left for amount ${amount}; try a slightly different amount`,
+      );
+    }
+    return code;
   }
 
   /** "Saya sudah bayar": once per order, on time or late (§5.4). Notifies admin phones. */

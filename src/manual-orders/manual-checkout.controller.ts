@@ -25,7 +25,7 @@ export class ManualCheckoutController {
   @Throttle({ default: { limit: 5, ttl: 600000 } })
   @ApiOperation({
     summary:
-      'Create a manual payment order with manual_payment_method_id from /topup/config (5 per 10 min per client IP). Pricing is checkout-custom without the 0.7% extra coin; a unique code (1-100, next in one global sequence, skipping codes whose total is in use) is added to the total to pay (gross_amount) and to the coin sent (coin_amount). manual_payment is the chosen method as of now and stays on the order. Returns payment_token once - keep it in the browser, it is needed to confirm or cancel. 409 ACTIVE_MANUAL_ORDER when the Momo ID already has a running order, 400 MANUAL_METHOD_DISABLED (payment_mode is linkqu, or the method is missing/inactive/deleted), 503 UNIQUE_CODE_EXHAUSTED.',
+      'Create a manual payment order with manual_payment_method_id from /topup/config (5 per 10 min per client IP). Pricing is checkout-custom without the 0.7% extra coin; a unique code (1-100, next in one global sequence, skipping codes whose total is in use) is added to the total to pay (gross_amount) and to the coin sent (coin_amount); above Rp 300.000 there is no unique code (unique_code null, gross_amount = amount). manual_payment is the chosen method as of now and stays on the order. Returns payment_token once - keep it in the browser, it is needed to confirm or cancel. 409 ACTIVE_MANUAL_ORDER when the Momo ID already has a running order, 400 MANUAL_METHOD_DISABLED (payment_mode is linkqu, or the method is missing/inactive/deleted), 503 UNIQUE_CODE_EXHAUSTED (only up to Rp 300.000).',
   })
   async checkout(@Body() dto: CheckoutManualDto) {
     const data = await this.manualCheckoutService.checkout(dto);
