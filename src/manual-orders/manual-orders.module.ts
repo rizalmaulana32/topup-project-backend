@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AffiliatesModule } from '../affiliates/affiliates.module';
 import { BonusTiersModule } from '../bonus-tiers/bonus-tiers.module';
+import { ManualTopupModule } from '../manual-topup/manual-topup.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ProviderModule } from '../provider/provider.module';
 import { SettingsModule } from '../settings/settings.module';
@@ -24,6 +25,7 @@ import { ManualOrdersService } from './manual-orders.service';
     TopupModule,
     NotificationsModule,
     AffiliatesModule,
+    ManualTopupModule,
     TransactionsModule,
     TypeOrmModule.forFeature([Transaction]),
   ],

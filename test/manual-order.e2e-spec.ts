@@ -1468,23 +1468,12 @@ describe('Manual orders (e2e)', () => {
         .expect(404);
     });
 
-    it('is superadmin-only: role admin and other roles get 403 on list, detail, approve and reject', async () => {
-      for (const auth of [asAdmin]) {
-        await http().get('/api/v1/admin/manual-orders').set(auth).expect(403);
-        await http()
-          .get(`/api/v1/admin/manual-orders/${ids.confirmedOld}`)
-          .set(auth)
-          .expect(403);
-        await http()
-          .post(`/api/v1/admin/manual-orders/${ids.confirmedOld}/approve`)
-          .set(auth)
-          .expect(403);
-        await http()
-          .post(`/api/v1/admin/manual-orders/${ids.confirmedOld}/reject`)
-          .set(auth)
-          .send({})
-          .expect(403);
-      }
+    it('On: role admin (APPROVAL_NOT_DELEGATED) and other roles get 403', async () => {
+      const refused = await http()
+        .get('/api/v1/admin/manual-orders')
+        .set(asAdmin)
+        .expect(403);
+      expect((refused.body as ErrorBody).code).toBe('APPROVAL_NOT_DELEGATED');
       expect(injectCoin).not.toHaveBeenCalled();
       expect((await list('')).items.map((i) => i.id)).toContain(
         ids.confirmedOld,
@@ -1995,6 +1984,15 @@ describe('Manual orders (e2e)', () => {
       let citraId: string;
       let citraUserId: string;
       const asCitra = { Authorization: '' };
+      const profile = async (id: string) =>
+        (
+          await dataSource.query<
+            { coin_limit: string; total_coin_sent: string }[]
+          >(
+            `SELECT coin_limit, total_coin_sent FROM admin_profiles WHERE id = $1`,
+            [id],
+          )
+        )[0];
       const setLimit = (id: string, limit: number) =>
         dataSource.query(
           `UPDATE admin_profiles SET coin_limit = $2, total_coin_sent = 0 WHERE id = $1`,
@@ -2170,6 +2168,328 @@ describe('Manual orders (e2e)', () => {
           ]);
           expect(both.map((r) => r.status)).toEqual([200, 200]);
           expect([budiId, citraId]).toContain((await current())?.profile_id);
+        });
+      });
+
+      describe('access', () => {
+        const all = (id: string, auth: typeof asAdmin) => [
+          http().get('/api/v1/admin/manual-orders').set(auth),
+          http().get(`/api/v1/admin/manual-orders/${id}`).set(auth),
+          approve(id, auth),
+          reject(id, auth),
+        ];
+        const expectAllRefused = async (id: string, auth: typeof asAdmin) => {
+          for (const call of all(id, auth)) {
+            const res = await call;
+            expect(res.status).toBe(403);
+            expect(codeOf(res)).toBe('APPROVAL_NOT_DELEGATED');
+          }
+          expect((await row(id)).payment_status).toBe('pending');
+          expect(injectCoin).not.toHaveBeenCalled();
+        };
+
+        it('On: an admin gets APPROVAL_NOT_DELEGATED on all four endpoints', async () => {
+          await expectAllRefused((await order()).id, asAdmin);
+        });
+
+        it('Off: so does an admin who was not chosen', async () => {
+          await delegate(citraId);
+          await expectAllRefused((await order()).id, asAdmin);
+        });
+
+        it('the holder lists every order, reads one, and mine still filters', async () => {
+          const o = await order();
+          await delegate(budiId);
+          const all = await list('?limit=100', asAdmin);
+          expect(all.items.map((i) => i.id)).toContain(o.id);
+          expect(all.total).toBe((await list('?limit=100')).total);
+          await http()
+            .get(`/api/v1/admin/manual-orders/${o.id}`)
+            .set(asAdmin)
+            .expect(200);
+          const mine = await list('?mine=true', asAdmin);
+          expect(mine.items).toEqual([]);
+        });
+
+        it('switching A to B: A gets 403 at once, B can', async () => {
+          const o = await order();
+          await delegate(budiId);
+          await list('', asAdmin);
+          await delegate(citraId);
+          await expectAllRefused(o.id, asAdmin);
+          await reject(o.id, asCitra).expect(201);
+        });
+
+        it('two PUTs at once: the admin who lost gets 403', async () => {
+          await Promise.all([delegate(budiId), delegate(citraId)]);
+          const budiWon = (await current())?.profile_id === budiId;
+          await list('', budiWon ? asAdmin : asCitra);
+          await expectAllRefused(
+            (await order()).id,
+            budiWon ? asCitra : asAdmin,
+          );
+        });
+
+        it('a superadmin still approves and rejects while Off, without any limit', async () => {
+          await delegate(budiId);
+          await setLimit(budiId, 0);
+          await approve((await order()).id).expect(201);
+          await reject((await order()).id, asSuperadmin2).expect(201);
+          expect(await profile(budiId)).toEqual({
+            coin_limit: '0.00',
+            total_coin_sent: '0.00',
+          });
+        });
+      });
+
+      describe('approve and reject by the holder', () => {
+        beforeEach(() => delegate(budiId));
+
+        /** Runs change() once, right after approve/reject loads the order. */
+        const midRequest = async <T>(
+          change: () => Promise<unknown>,
+          run: () => PromiseLike<T>,
+        ): Promise<T> => {
+          const repository: Repository<Transaction> = app.get(
+            getRepositoryToken(Transaction),
+          );
+          const real = repository.findOne.bind(repository) as (
+            options: FindOneOptions<Transaction>,
+          ) => Promise<Transaction | null>;
+          const spy = jest
+            .spyOn(repository, 'findOne')
+            .mockImplementationOnce(async (options) => {
+              const loaded = await real(options);
+              await change();
+              return loaded;
+            });
+          try {
+            return await run();
+          } finally {
+            spy.mockRestore();
+          }
+        };
+        const left = (coin: number) => (100000 - coin).toFixed(2);
+
+        it('takes exactly coin_amount off the limit and adds it to total_coin_sent', async () => {
+          const o = await order();
+          const res = await approve(o.id, asAdmin).expect(201);
+          expect((res.body as Body).data).toMatchObject({
+            payment_status: 'paid',
+            provider_status: 'success',
+            handled_by: { id: adminUserId, name: 'Admin Budi' },
+          });
+          expect(await profile(budiId)).toEqual({
+            coin_limit: left(o.coin),
+            total_coin_sent: o.coin.toFixed(2),
+          });
+          expect(injectCoin).toHaveBeenCalledTimes(1);
+          expect(injectCoin).toHaveBeenCalledWith(
+            expect.objectContaining({ coin: o.coin, adminId: adminUserId }),
+          );
+          expect((await list('?tab=paid&mine=true', asAdmin)).total).toBe(1);
+        });
+
+        it('a limit one coin short: 400, nothing sent, order still open', async () => {
+          const o = await order();
+          await setLimit(budiId, o.coin - 1);
+          const res = await approve(o.id, asAdmin).expect(400);
+          expect(res.body).toMatchObject({
+            code: 'INSUFFICIENT_COIN_LIMIT',
+            data: {
+              coin_limit: (o.coin - 1).toFixed(2),
+              needed: o.coin.toFixed(2),
+            },
+          });
+          expect(injectCoin).not.toHaveBeenCalled();
+          expect(await row(o.id)).toMatchObject({
+            payment_status: 'pending',
+            handled_by: null,
+          });
+          expect((await profile(budiId)).coin_limit).toBe(
+            (o.coin - 1).toFixed(2),
+          );
+          await approve(o.id).expect(201);
+        });
+
+        it('a limit of exactly coin_amount succeeds and leaves 0', async () => {
+          const o = await order();
+          await setLimit(budiId, o.coin);
+          await approve(o.id, asAdmin).expect(201);
+          expect((await profile(budiId)).coin_limit).toBe('0.00');
+        });
+
+        it('a refused send gives back the limit and the order, even if the admin was deleted meanwhile', async () => {
+          const o = await order();
+          const refuse = { success: false, rejected: true, response: 'banned' };
+          injectCoin.mockResolvedValueOnce(refuse);
+          const res = await approve(o.id, asAdmin).expect(502);
+          expect(codeOf(res)).toBe('COIN_SEND_REJECTED');
+          const untouched = {
+            coin_limit: '100000.00',
+            total_coin_sent: '0.00',
+          };
+          expect(await profile(budiId)).toEqual(untouched);
+          expect(await row(o.id)).toMatchObject({
+            payment_status: 'pending',
+            handled_by: null,
+            paid_at: null,
+          });
+
+          const gone = await newAdmin('Sementara');
+          await setLimit(gone.profileId, 100000);
+          await delegate(gone.profileId);
+          injectCoin.mockImplementationOnce(async () => {
+            await removeAdmin(gone.profileId);
+            return refuse;
+          });
+          await approve(o.id, gone.auth).expect(502);
+          expect(await profile(gone.profileId)).toEqual(untouched);
+          expect((await row(o.id)).payment_status).toBe('pending');
+        });
+
+        it('gives back the limit only together with the order', async () => {
+          const o = await order();
+          injectCoin.mockImplementationOnce(async () => {
+            await dataSource.query(`
+              CREATE OR REPLACE FUNCTION e2e_fail_update() RETURNS trigger AS $$
+              BEGIN RAISE EXCEPTION 'e2e: db unavailable'; END $$ LANGUAGE plpgsql`);
+            await dataSource.query(
+              `CREATE TRIGGER e2e_fail_update BEFORE UPDATE ON transactions FOR EACH ROW EXECUTE FUNCTION e2e_fail_update()`,
+            );
+            return { success: false, rejected: true, response: 'banned' };
+          });
+          const res = await Promise.resolve(approve(o.id, asAdmin)).finally(
+            () =>
+              dataSource.query(
+                `DROP TRIGGER IF EXISTS e2e_fail_update ON transactions; DROP FUNCTION IF EXISTS e2e_fail_update()`,
+              ),
+          );
+          expect(res.status).toBe(502);
+          expect((await row(o.id)).payment_status).toBe('paid');
+          expect((await profile(budiId)).coin_limit).toBe(left(o.coin));
+        });
+
+        it('an unknown outcome keeps the limit spent and total_coin_sent as is', async () => {
+          const o = await order();
+          injectCoin.mockResolvedValueOnce({
+            success: false,
+            response: 'timeout',
+          });
+          const res = await approve(o.id, asAdmin).expect(502);
+          expect(codeOf(res)).toBe('COIN_SEND_UNKNOWN');
+          expect(await row(o.id)).toMatchObject({
+            payment_status: 'paid',
+            provider_status: 'failed',
+          });
+          expect(await profile(budiId)).toEqual({
+            coin_limit: left(o.coin),
+            total_coin_sent: '0.00',
+          });
+        });
+
+        it('holder and superadmin approve the same order at once: one send', async () => {
+          const o = await order();
+          const [holder, root] = await Promise.all([
+            approve(o.id, asAdmin),
+            approve(o.id),
+          ]);
+          expect([holder.status, root.status].sort()).toEqual([201, 409]);
+          expect(injectCoin).toHaveBeenCalledTimes(1);
+          expect((await profile(budiId)).coin_limit).toBe(
+            holder.status === 201 ? left(o.coin) : '100000.00',
+          );
+        });
+
+        it('a holder who loses the claim keeps the whole limit', async () => {
+          const o = await order();
+          const res = await midRequest(
+            () => approve(o.id).expect(201),
+            () => approve(o.id, asAdmin),
+          );
+          expect(res.status).toBe(409);
+          expect(codeOf(res)).toBe('ORDER_ALREADY_HANDLED');
+          expect(injectCoin).toHaveBeenCalledTimes(1);
+          expect((await profile(budiId)).coin_limit).toBe('100000.00');
+        });
+
+        it('two orders at once with limit for one: exactly one is sent', async () => {
+          const [a, b] = [await order(), await order()];
+          const coin = Math.max(a.coin, b.coin);
+          await setLimit(budiId, coin);
+          const results = await Promise.all([
+            approve(a.id, asAdmin),
+            approve(b.id, asAdmin),
+          ]);
+          expect(results.map((r) => r.status).sort()).toEqual([201, 400]);
+          expect(injectCoin).toHaveBeenCalledTimes(1);
+          const sent = results[0].status === 201 ? a : b;
+          expect((await profile(budiId)).coin_limit).toBe(
+            (coin - sent.coin).toFixed(2),
+          );
+        });
+
+        it.each(['approve', 'reject'])(
+          'a holder replaced after the request started cannot %s',
+          async (action) => {
+            const o = await order();
+            const res = await midRequest(
+              () => delegate(citraId),
+              () => (action === 'approve' ? approve : reject)(o.id, asAdmin),
+            );
+            expect(res.status).toBe(403);
+            expect(codeOf(res)).toBe('APPROVAL_NOT_DELEGATED');
+            expect((await row(o.id)).payment_status).toBe('pending');
+            expect((await profile(budiId)).coin_limit).toBe('100000.00');
+            expect(injectCoin).not.toHaveBeenCalled();
+          },
+        );
+
+        it.each(['approve', 'reject'])(
+          '%s waits for a replacement that is being written, then loses',
+          async (action) => {
+            const o = await order();
+            const runner = dataSource.createQueryRunner();
+            await runner.startTransaction();
+            try {
+              await runner.query(
+                `UPDATE platform_settings SET approval_admin_profile_id = $1 WHERE id = 1`,
+                [citraId],
+              );
+              const pending = Promise.resolve(
+                (action === 'approve' ? approve : reject)(o.id, asAdmin),
+              );
+              await new Promise((resolve) => setTimeout(resolve, 300));
+              await runner.commitTransaction();
+              const res = await pending;
+              expect(res.status).toBe(403);
+              expect(codeOf(res)).toBe('APPROVAL_NOT_DELEGATED');
+            } finally {
+              if (runner.isTransactionActive) {
+                await runner.rollbackTransaction();
+              }
+              await runner.release();
+            }
+            expect((await row(o.id)).payment_status).toBe('pending');
+            expect((await profile(budiId)).coin_limit).toBe('100000.00');
+          },
+        );
+
+        it('rejects with no limit at all, changing no coin', async () => {
+          await setLimit(budiId, 0);
+          const o = await order();
+          const res = await reject(o.id, asAdmin, 'Tidak masuk').expect(201);
+          expect((res.body as Body).data).toMatchObject({
+            payment_status: 'rejected',
+            reject_reason: 'Tidak masuk',
+            handled_by: { id: adminUserId, name: 'Admin Budi' },
+          });
+          expect(await profile(budiId)).toEqual({
+            coin_limit: '0.00',
+            total_coin_sent: '0.00',
+          });
+          const again = await reject(o.id, asAdmin).expect(409);
+          expect(codeOf(again)).toBe('ORDER_ALREADY_HANDLED');
         });
       });
       // delegation tests continue here

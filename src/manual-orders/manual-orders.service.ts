@@ -11,6 +11,11 @@ import { DataSource, Repository } from 'typeorm';
 import { AffiliatesService } from '../affiliates/affiliates.service';
 import { AuthenticatedUser } from '../auth/types/jwt-payload';
 import { codedError } from '../common/coded-error.util';
+import { AdminProfile } from '../manual-topup/entities/admin-profile.entity';
+import {
+  InsufficientCoinLimitError,
+  ManualTopupService,
+} from '../manual-topup/manual-topup.service';
 import { PROVIDER_TOP_UP_PORT } from '../provider/provider-top-up.port';
 import type {
   InjectCoinResult,
@@ -34,10 +39,15 @@ import {
   UNHANDLED_STATUS_SQL,
 } from '../transactions/manual-order.util';
 import { TransactionsService } from '../transactions/transactions.service';
+import { UserRole } from '../users/entities/user.entity';
+import { lockMayApprove } from './approval-holder.guard';
 import { affectedRows } from './manual-checkout.service';
 
 /** coin_sends.source of an Approve; listed in MANUAL_COIN_SEND_SOURCES. */
 const MANUAL_ORDER_PROVIDER_CODE = 'MANUAL_ORDER';
+
+/** The conditional UPDATE found the order changed under us (another handler, or the customer). */
+class ClaimLost extends Error {}
 
 /** PRD §7.2 ManualOrder. */
 export function toManualOrder(
@@ -88,6 +98,7 @@ export class ManualOrdersService {
     private readonly dataSource: DataSource,
     @Inject(PROVIDER_TOP_UP_PORT)
     private readonly provider: ProviderTopUpPort,
+    private readonly manualTopupService: ManualTopupService,
     private readonly topupService: TopupService,
     private readonly transactionsService: TransactionsService,
   ) {}
@@ -157,8 +168,10 @@ export class ManualOrdersService {
 
   /**
    * PRD §5.5. One atomic claim (UPDATE ... WHERE still unhandled) decides
-   * which of two concurrent Approve/Reject wins. The coin send runs after
-   * the commit - never inside a DB transaction. Superadmin only, no coin_limit.
+   * which of two concurrent Approve/Reject wins. A delegated admin's approval
+   * and coin_limit are checked in the same transaction, so a lost claim gives
+   * the limit back. The coin send runs after the commit - never inside a DB
+   * transaction.
    */
   async approve(id: string, caller: AuthenticatedUser): Promise<ManualOrder> {
     const order = await this.findManualOrFail(id);
@@ -166,18 +179,39 @@ export class ManualOrdersService {
       throw this.notHandleable(order, 'ORDER_NOT_APPROVABLE');
     }
     const coin = Number(order.coinAmount);
+    const chargesLimit = caller.role !== UserRole.SUPERADMIN;
 
-    const claimed = await affectedRows(
-      this.dataSource.manager,
-      `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()
-       WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
-      [id, caller.id],
-    );
-    if (!claimed) {
-      throw this.notHandleable(
-        await this.findManualOrFail(id),
-        'ORDER_NOT_APPROVABLE',
-      );
+    try {
+      // Lock order: settings, admin_profiles, transactions (the refund below too).
+      await this.dataSource.transaction(async (manager) => {
+        await lockMayApprove(manager, caller);
+        if (chargesLimit) {
+          await this.manualTopupService.reserveBudget(caller.id, coin, manager);
+        }
+        const claimed = await affectedRows(
+          manager,
+          `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()
+           WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
+          [id, caller.id],
+        );
+        if (!claimed) throw new ClaimLost();
+      });
+    } catch (error) {
+      if (error instanceof InsufficientCoinLimitError) {
+        throw codedError(
+          HttpStatus.BAD_REQUEST,
+          'INSUFFICIENT_COIN_LIMIT',
+          error.message,
+          { coin_limit: error.coinLimit, needed: order.coinAmount },
+        );
+      }
+      if (error instanceof ClaimLost) {
+        throw this.notHandleable(
+          await this.findManualOrFail(id),
+          'ORDER_NOT_APPROVABLE',
+        );
+      }
+      throw error;
     }
 
     let result: InjectCoinResult;
@@ -203,6 +237,16 @@ export class ManualOrdersService {
       await this.afterSend(id, 'recording the send', () =>
         this.transactionsService.markProviderResult(id, result),
       );
+      if (chargesLimit) {
+        await this.afterSend(id, 'adding total_coin_sent', () =>
+          this.dataSource.manager.increment(
+            AdminProfile,
+            { userId: caller.id },
+            'totalCoinSent',
+            coin,
+          ),
+        );
+      }
       await this.afterSend(
         id,
         `crediting commission (code ${order.referralCode})`,
@@ -216,19 +260,29 @@ export class ManualOrdersService {
     }
 
     if (result.rejected) {
-      // Provider definitely sent nothing: undo the claim.
+      // Provider definitely sent nothing: undo the claim and the limit.
       try {
-        await this.dataSource.query(
-          `UPDATE transactions t SET payment_status = ${UNHANDLED_STATUS_SQL}, paid_at = NULL, handled_by = NULL, handled_at = NULL WHERE t.id = $1`,
-          [id],
-        );
+        await this.dataSource.transaction(async (manager) => {
+          if (chargesLimit) {
+            await manager.increment(
+              AdminProfile,
+              { userId: caller.id },
+              'coinLimit',
+              coin,
+            );
+          }
+          await manager.query(
+            `UPDATE transactions t SET payment_status = ${UNHANDLED_STATUS_SQL}, paid_at = NULL, handled_by = NULL, handled_at = NULL WHERE t.id = $1`,
+            [id],
+          );
+        });
         this.logger.warn(
           `Manual order ${id}: coin send refused, order restored: ${result.response}`,
         );
       } catch (error) {
         // Still answer the refusal: the admin must know no coin went out.
         this.logger.error(
-          `Manual order ${id}: coin send refused (${result.response}) but restoring the order failed - it stays paid with no coin sent, fix it manually: ${error instanceof Error ? error.message : 'unknown error'}`,
+          `Manual order ${id}: coin send refused (${result.response}) but restoring the order failed - it stays paid with no coin sent${chargesLimit ? ` and ${coin} off the coin_limit of user ${caller.id}` : ''}, fix it manually: ${error instanceof Error ? error.message : 'unknown error'}`,
         );
       }
       throw result.duplicate
@@ -244,7 +298,7 @@ export class ManualOrdersService {
           );
     }
 
-    // Timeout / 5xx: like LinkQu, stays paid with provider_status failed.
+    // Timeout / 5xx: like LinkQu, stays paid with provider_status failed and the limit spent.
     await this.transactionsService.markProviderResult(id, result);
     this.logger.error(
       `Manual order ${id}: coin send outcome unknown (${result.response}) - check Riwayat Kirim Koin before resending`,
@@ -256,7 +310,7 @@ export class ManualOrdersService {
     );
   }
 
-  /** PRD §5.6; same claim rule as approve. */
+  /** PRD §5.6; same claim rule as approve, but no coin_limit. */
   async reject(
     id: string,
     caller: AuthenticatedUser,
@@ -266,12 +320,15 @@ export class ManualOrdersService {
     if (!isHandleable(order)) {
       throw this.notHandleable(order, 'ORDER_NOT_REJECTABLE');
     }
-    const rejected = await affectedRows(
-      this.dataSource.manager,
-      `UPDATE transactions t SET payment_status = 'rejected', handled_by = $2, handled_at = now(), reject_reason = $3
-       WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
-      [id, caller.id, reason ?? null],
-    );
+    const rejected = await this.dataSource.transaction(async (manager) => {
+      await lockMayApprove(manager, caller);
+      return affectedRows(
+        manager,
+        `UPDATE transactions t SET payment_status = 'rejected', handled_by = $2, handled_at = now(), reject_reason = $3
+         WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
+        [id, caller.id, reason ?? null],
+      );
+    });
     if (!rejected) {
       throw this.notHandleable(
         await this.findManualOrFail(id),
