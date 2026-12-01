@@ -305,6 +305,22 @@ describe('TopupService', () => {
       expect(Object.keys(result)).not.toContain('payment_token_hash');
     });
 
+    it.each([
+      [PaymentStatus.REJECTED, 'Transfer tidak ditemukan'],
+      [PaymentStatus.PAID, null],
+    ])('shows the reject reason of a %s order as %s', async (status, shown) => {
+      transactionsService.findByExternalId.mockResolvedValue({
+        id: 'TRX-20261201-0001',
+        paymentStatus: status,
+        paymentMethod: PaymentMethod.MANUAL_QRIS,
+        customerConfirmedAt: null,
+        createdAt: new Date(),
+        rejectReason: 'Transfer tidak ditemukan',
+      } as any);
+      const result = await service.getTransactionStatus('TRX-20261201-0001');
+      expect(result.reject_reason).toBe(shown);
+    });
+
     it('reports a catalog product transaction as product coin + bonus coin', async () => {
       transactionsService.findByExternalId.mockResolvedValue({
         id: 'TRX-20260805-0002',

@@ -13,6 +13,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { DataSource, FindOneOptions, Repository } from 'typeorm';
 import { AppModule } from '../src/app.module';
+import { AffiliatorProfile } from '../src/affiliates/entities/affiliator-profile.entity';
 import { AdminProfile } from '../src/manual-topup/entities/admin-profile.entity';
 import { ManualCheckoutService } from '../src/manual-orders/manual-checkout.service';
 import { DeviceToken } from '../src/notifications/entities/device-token.entity';
@@ -978,7 +979,7 @@ describe('Manual orders (e2e)', () => {
       expect((full.body as ErrorBody).code).toBe('UNIQUE_CODE_EXHAUSTED');
     });
 
-    it('treats expired orders younger than 24h as taken, older ones as free', async () => {
+    it('treats expired and rejected orders younger than 24h as taken, older ones as free', async () => {
       await fillCodes(80000, []);
       await dataSource.query(
         `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-99'`,
@@ -987,7 +988,11 @@ describe('Manual orders (e2e)', () => {
         `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '25 hours' WHERE id = 'TRX-FILL-80000-1'`,
       );
       await dataSource.query(
-        `UPDATE transactions SET payment_status = 'rejected' WHERE id = 'TRX-FILL-80000-50'`,
+        `UPDATE transactions SET payment_status = 'rejected', handled_at = now() - interval '25 hours' WHERE id = 'TRX-FILL-80000-50'`,
+      );
+      // Rejected less than 24 h ago: its total is still its own.
+      await dataSource.query(
+        `UPDATE transactions SET payment_status = 'rejected', handled_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-51'`,
       );
       const codes: number[] = [];
       for (const id of ['2000005', '2000006']) {
@@ -1349,6 +1354,7 @@ describe('Manual orders (e2e)', () => {
     'manual_payment',
     'can_approve',
     'can_reject',
+    'can_approve_rejected',
   ].sort();
 
   type ListBody = {
@@ -1435,7 +1441,7 @@ describe('Manual orders (e2e)', () => {
       const expected: Record<string, string[]> = {
         awaiting_confirmation: [ids.confirmedOld, ids.confirmedNew],
         awaiting_payment: [ids.unpaid],
-        expired: [ids.stale, ids.expired23h].sort(),
+        expired: [ids.stale, ids.expired23h, ids.expired25h].sort(),
         paid: [ids.paid],
         rejected: [ids.rejected],
       };
@@ -1450,7 +1456,7 @@ describe('Manual orders (e2e)', () => {
         expect(data.counts).toEqual({
           awaiting_confirmation: 2,
           awaiting_payment: 1,
-          expired: 2,
+          expired: 3,
           paid: 1,
           rejected: 1,
         });
@@ -1479,6 +1485,7 @@ describe('Manual orders (e2e)', () => {
         reject_reason: 'Transfer tidak ditemukan',
         can_approve: false,
         can_reject: false,
+        can_approve_rejected: true,
       });
       const [stale] = (await list('?tab=expired')).items.filter(
         (i) => i.id === ids.stale,
@@ -1488,6 +1495,7 @@ describe('Manual orders (e2e)', () => {
         handled_by: null,
         can_approve: true,
         can_reject: true,
+        can_approve_rejected: false,
       });
     });
 
@@ -1995,13 +2003,13 @@ describe('Manual orders (e2e)', () => {
       expect((await row(o.id)).reject_reason).toBeNull();
     });
 
-    it('refuses an expired order older than 24 hours', async () => {
+    it('approves but no longer rejects an expired order older than 24 hours', async () => {
       const o = await order({ confirmed: false });
       await ageOrder(o.id, '25 hours');
-      const a = await approve(o.id).expect(409);
-      expect((a.body as ErrorBody).code).toBe('ORDER_NOT_APPROVABLE');
       const r = await reject(o.id).expect(409);
       expect((r.body as ErrorBody).code).toBe('ORDER_NOT_REJECTABLE');
+      await approve(o.id).expect(201);
+      expect(injectCoin).toHaveBeenCalledTimes(1);
     });
 
     it('answers ORDER_ALREADY_HANDLED for an order already paid or rejected', async () => {
@@ -2737,6 +2745,494 @@ describe('Manual orders (e2e)', () => {
           expect(await notify(o)).toEqual([
             ['manual_order_confirmed', ['budi']],
           ]);
+        });
+      });
+    });
+
+    describe('approve with override_rejection', () => {
+      const override = (id: string, auth = asSuperadmin) =>
+        approve(id, auth).send({ override_rejection: true });
+      const codeOf = (res: { body: unknown }) => (res.body as ErrorBody).code;
+      /** An order rejected by the second superadmin. */
+      const rejectedOrder = async (opts: { confirmed?: boolean } = {}) => {
+        const o = await order(opts);
+        await reject(o.id, asSuperadmin2, 'Salah tolak').expect(201);
+        return o;
+      };
+      /** Everything a refused send must put back, to the microsecond. */
+      const trail = async (id: string) =>
+        (
+          await dataSource.query<Record<string, unknown>[]>(
+            `SELECT payment_status, provider_status, handled_by, handled_at::text AS handled_at, reject_reason, paid_at, completed_at FROM transactions WHERE id = $1`,
+            [id],
+          )
+        )[0];
+      const setLimit = (limit: number) =>
+        dataSource.query(
+          `UPDATE admin_profiles SET coin_limit = $2, total_coin_sent = 0 WHERE user_id = $1`,
+          [adminUserId, limit],
+        );
+      const limits = async () =>
+        (
+          await dataSource.query<
+            { id: string; coin_limit: string; total_coin_sent: string }[]
+          >(
+            `SELECT id, coin_limit, total_coin_sent FROM admin_profiles WHERE user_id = $1`,
+            [adminUserId],
+          )
+        )[0];
+      const delegate = async (on: boolean) =>
+        http()
+          .put('/api/v1/admin/approval-delegation')
+          .set(asSuperadmin)
+          .send({ admin_profile_id: on ? (await limits()).id : null })
+          .expect(200);
+      const refuse = () =>
+        injectCoin.mockResolvedValueOnce({
+          success: false,
+          rejected: true,
+          response: 'user banned',
+        });
+      /** Runs change() once, right after approve loads the order. */
+      const midRequest = async <T>(
+        change: () => PromiseLike<unknown>,
+        run: () => PromiseLike<T>,
+      ): Promise<T> => {
+        const repository: Repository<Transaction> = app.get(
+          getRepositoryToken(Transaction),
+        );
+        const real = repository.findOne.bind(repository) as (
+          options: FindOneOptions<Transaction>,
+        ) => Promise<Transaction | null>;
+        const spy = jest
+          .spyOn(repository, 'findOne')
+          .mockImplementationOnce(async (options) => {
+            const loaded = await real(options);
+            await change();
+            return loaded;
+          });
+        try {
+          return await run();
+        } finally {
+          spy.mockRestore();
+        }
+      };
+
+      it('sends the coin once, credits commission once, keeps the reason but hides it publicly', async () => {
+        const o = await rejectedOrder();
+        expect((await statusOf(o.id)).reject_reason).toBe('Salah tolak');
+        const users = dataSource.getRepository(User);
+        const affiliate = await users.save(
+          users.create({
+            name: 'Aff',
+            email: 'aff.override.e2e@example.com',
+            passwordHash: 'x',
+            role: UserRole.AFFILIATOR,
+            status: UserStatus.ACTIVE,
+          }),
+        );
+        await dataSource.getRepository(AffiliatorProfile).save({
+          userId: affiliate.id,
+          affiliateCode: 'AFFOVR',
+          commissionRate: '5.00',
+          bankName: 'BCA',
+          accountNumber: '1',
+          accountHolder: 'Aff',
+        });
+        await setRow(o.id, `referral_code = 'AFFOVR'`);
+        notifier.notifyManualOrderHandled.mockClear();
+
+        const res = await override(o.id).expect(201);
+        expect((res.body as Body).data).toMatchObject({
+          payment_status: 'paid',
+          provider_status: 'success',
+          manual_status: 'paid',
+          handled_by: { id: superadminId, name: 'Root' },
+          reject_reason: 'Salah tolak',
+          can_approve: false,
+          can_reject: false,
+          can_approve_rejected: false,
+        });
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+        expect(injectCoin).toHaveBeenCalledWith(
+          expect.objectContaining({ coin: o.coin, refId: o.id }),
+        );
+        expect(notifier.notifyManualOrderHandled).toHaveBeenCalledTimes(1);
+        const credits = await dataSource.query<{ amount: string }[]>(
+          `SELECT amount FROM commission_logs WHERE transaction_id = $1`,
+          [o.id],
+        );
+        expect(credits).toHaveLength(1);
+        expect(Number(credits[0].amount)).toBeGreaterThan(0);
+
+        expect(await statusOf(o.id)).toMatchObject({
+          payment_status: 'paid',
+          reject_reason: null,
+        });
+        expect((await row(o.id)).reject_reason).toBe('Salah tolak');
+
+        // Paid now: the flag changes nothing.
+        expect(codeOf(await override(o.id).expect(409))).toBe(
+          'ORDER_ALREADY_HANDLED',
+        );
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([undefined, {}, { override_rejection: false }])(
+        'body %j: a rejected order stays 409 ORDER_ALREADY_HANDLED',
+        async (body) => {
+          const o = await rejectedOrder();
+          const before = await trail(o.id);
+          const call = approve(o.id);
+          const res = await (body ? call.send(body) : call);
+          expect(res.status).toBe(409);
+          expect(codeOf(res)).toBe('ORDER_ALREADY_HANDLED');
+          expect(await trail(o.id)).toEqual(before);
+          expect(injectCoin).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(['true', 'false', 1, 0, null, [], {}])(
+        'refuses override_rejection %j with 400',
+        async (value) => {
+          const o = await rejectedOrder();
+          await approve(o.id).send({ override_rejection: value }).expect(400);
+          expect((await row(o.id)).payment_status).toBe('rejected');
+          expect(injectCoin).not.toHaveBeenCalled();
+        },
+      );
+
+      it('two at once send the coin exactly once', async () => {
+        const o = await rejectedOrder();
+        const results = await Promise.all([
+          override(o.id),
+          override(o.id, asSuperadmin2),
+        ]);
+        expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+        expect(codeOf(results.find((r) => r.status === 409)!)).toBe(
+          'ORDER_ALREADY_HANDLED',
+        );
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+      });
+
+      it('two that both loaded the rejected order: the second loses the claim', async () => {
+        const o = await rejectedOrder();
+        const res = await midRequest(
+          () => override(o.id, asSuperadmin2).expect(201),
+          () => override(o.id),
+        );
+        expect(res.status).toBe(409);
+        expect(codeOf(res)).toBe('ORDER_ALREADY_HANDLED');
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+      });
+
+      it('without the flag, approve loses to a reject that commits while it waits for the row', async () => {
+        const o = await order();
+        const runner = dataSource.createQueryRunner();
+        await runner.startTransaction();
+        try {
+          await runner.query(
+            `UPDATE transactions SET payment_status = 'rejected', handled_by = $2, handled_at = now() WHERE id = $1`,
+            [o.id, super2Id],
+          );
+          const pending = Promise.resolve(approve(o.id));
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          await runner.commitTransaction();
+          const res = await pending;
+          expect(res.status).toBe(409);
+          expect(codeOf(res)).toBe('ORDER_ALREADY_HANDLED');
+        } finally {
+          if (runner.isTransactionActive) await runner.rollbackTransaction();
+          await runner.release();
+        }
+        expect((await row(o.id)).payment_status).toBe('rejected');
+        expect(injectCoin).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        `now() - interval '25 hours'`,
+        `now() - interval '1 year'`,
+        'NULL',
+      ])(
+        'rejected long ago (handled_at %s): offered, 201, coin once',
+        async (handledAt) => {
+          const o = await rejectedOrder();
+          await setRow(
+            o.id,
+            `handled_at = ${handledAt}, created_at = now() - interval '1 year'`,
+          );
+          const res = await http()
+            .get(`/api/v1/admin/manual-orders/${o.id}`)
+            .set(asSuperadmin)
+            .expect(200);
+          expect((res.body as Body).data).toMatchObject({
+            can_approve: false,
+            can_reject: false,
+            can_approve_rejected: true,
+          });
+          expect(codeOf(await approve(o.id).expect(409))).toBe(
+            'ORDER_ALREADY_HANDLED',
+          );
+          const before = await trail(o.id);
+          refuse();
+          await override(o.id).expect(502);
+          expect(await trail(o.id)).toEqual(before);
+          injectCoin.mockClear();
+          await override(o.id).expect(201);
+          expect(injectCoin).toHaveBeenCalledTimes(1);
+          expect((await row(o.id)).payment_status).toBe('paid');
+        },
+      );
+
+      it('the flag reads the row under lock: a reject committing meanwhile is what a refusal restores', async () => {
+        const o = await order();
+        const runner = dataSource.createQueryRunner();
+        await runner.startTransaction();
+        try {
+          await runner.query(
+            `UPDATE transactions SET payment_status = 'rejected', handled_by = $2, handled_at = now(), reject_reason = 'Bersamaan' WHERE id = $1`,
+            [o.id, super2Id],
+          );
+          refuse();
+          const pending = Promise.resolve(override(o.id));
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          await runner.commitTransaction();
+          expect((await pending).status).toBe(502);
+        } finally {
+          if (runner.isTransactionActive) await runner.rollbackTransaction();
+          await runner.release();
+        }
+        expect(await trail(o.id)).toMatchObject({
+          payment_status: 'rejected',
+          handled_by: super2Id,
+          reject_reason: 'Bersamaan',
+          paid_at: null,
+        });
+      });
+
+      it.each(['25 hours', '30 days'])(
+        'expired %s ago: in the tab, approvable but not rejectable, two approves send once',
+        async (age) => {
+          const o = await order({ confirmed: false });
+          await ageOrder(o.id, age);
+          await app.get(ManualCheckoutService).expireStaleOrders();
+          const { items } = await list('?tab=expired&limit=100');
+          expect(items.find((i) => i.id === o.id)).toMatchObject({
+            can_approve: true,
+            can_reject: false,
+            can_approve_rejected: false,
+          });
+          expect(codeOf(await reject(o.id).expect(409))).toBe(
+            'ORDER_NOT_REJECTABLE',
+          );
+          const results = await Promise.all([
+            approve(o.id),
+            approve(o.id, asSuperadmin2),
+          ]);
+          expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+          expect(injectCoin).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it('rejected 30 days ago: two flagged approves send once', async () => {
+        const o = await rejectedOrder();
+        await setRow(o.id, `handled_at = now() - interval '30 days'`);
+        const results = await Promise.all([
+          override(o.id),
+          override(o.id, asSuperadmin2),
+        ]);
+        expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+      });
+
+      it('cancelled between loading and claiming: nothing sent', async () => {
+        const o = await order({ confirmed: false });
+        const res = await midRequest(
+          () => cancel(o.id, o.token).expect(200),
+          () => override(o.id),
+        );
+        expect(res.status).toBe(404);
+        expect((await row(o.id)).payment_status).toBe('cancelled');
+        expect(injectCoin).not.toHaveBeenCalled();
+      });
+
+      it('created more than 24 h ago but rejected just now: 201', async () => {
+        const o = await order();
+        await ageOrder(o.id, '30 hours');
+        await reject(o.id, asSuperadmin2).expect(201);
+        await override(o.id).expect(201);
+        expect((await row(o.id)).payment_status).toBe('paid');
+      });
+
+      it('cancelled, LinkQu: 404', async () => {
+        const o = await order({ confirmed: false });
+        await cancel(o.id, o.token).expect(200);
+        await override(o.id).expect(404);
+        await override('TRX-LINKQU-E2E').expect(404);
+        expect(injectCoin).not.toHaveBeenCalled();
+      });
+
+      it('pending and expired keep their own rules', async () => {
+        const pending = await order();
+        await override(pending.id).expect(201);
+
+        const at23 = await order({ confirmed: false });
+        await ageOrder(at23.id, '23 hours');
+        await app.get(ManualCheckoutService).expireStaleOrders();
+        await approve(at23.id).expect(201);
+
+        const old = await order({ confirmed: false });
+        await ageOrder(old.id, '1 year');
+        await app.get(ManualCheckoutService).expireStaleOrders();
+        // Refused: back to expired, and it can be tried again.
+        refuse();
+        await approve(old.id).expect(502);
+        expect((await row(old.id)).payment_status).toBe('expired');
+        await approve(old.id).expect(201);
+        expect((await row(old.id)).payment_status).toBe('paid');
+      });
+
+      it('a refused send restores the rejection exactly, and it can be tried again', async () => {
+        const o = await rejectedOrder({ confirmed: false });
+        // A microsecond value a JS Date cannot hold.
+        await setRow(
+          o.id,
+          `handled_at = date_trunc('second', now()) - interval '1 hour' + interval '123457 microseconds'`,
+        );
+        const before = await trail(o.id);
+        expect(before.handled_at).toContain('.123457');
+        refuse();
+        const res = await override(o.id).expect(502);
+        expect(codeOf(res)).toBe('COIN_SEND_REJECTED');
+        expect(await trail(o.id)).toEqual(before);
+        expect(before).toMatchObject({
+          payment_status: 'rejected',
+          handled_by: super2Id,
+          reject_reason: 'Salah tolak',
+          paid_at: null,
+        });
+        expect(notifier.notifyManualOrderHandled).toHaveBeenCalledTimes(1);
+        await override(o.id).expect(201);
+      });
+
+      it('rejected after the flagged approve loaded it: a refused send restores that rejection', async () => {
+        const o = await order();
+        refuse();
+        const res = await midRequest(
+          () => reject(o.id, asSuperadmin2, 'Baru ditolak').expect(201),
+          () => override(o.id),
+        );
+        expect(res.status).toBe(502);
+        expect(await trail(o.id)).toMatchObject({
+          payment_status: 'rejected',
+          handled_by: super2Id,
+          reject_reason: 'Baru ditolak',
+          paid_at: null,
+        });
+      });
+
+      it('a timeout stays paid/failed and cannot be approved again', async () => {
+        const o = await rejectedOrder();
+        injectCoin.mockResolvedValueOnce({
+          success: false,
+          response: 'timeout',
+        });
+        expect(codeOf(await override(o.id).expect(502))).toBe(
+          'COIN_SEND_UNKNOWN',
+        );
+        expect(await row(o.id)).toMatchObject({
+          payment_status: 'paid',
+          provider_status: 'failed',
+        });
+        expect(codeOf(await override(o.id).expect(409))).toBe(
+          'ORDER_ALREADY_HANDLED',
+        );
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+      });
+
+      it('a customer may order again after the rejection, with another total', async () => {
+        const o = await rejectedOrder();
+        const [{ target_user_id }] = await dataSource.query<
+          { target_user_id: string }[]
+        >(`SELECT target_user_id FROM transactions WHERE id = $1`, [o.id]);
+        const again = await newOrder(target_user_id);
+        expect(again.grossAmount).not.toBe(o.grossAmount);
+        await override(o.id).expect(201);
+      });
+
+      describe('by an admin', () => {
+        beforeEach(async () => {
+          await setLimit(100000);
+          await delegate(true);
+        });
+        afterEach(async () => {
+          await delegate(false);
+          await setLimit(100000);
+        });
+
+        it('the holder pays from coin_limit', async () => {
+          const o = await rejectedOrder();
+          await override(o.id, asAdmin).expect(201);
+          expect(await limits()).toMatchObject({
+            coin_limit: (100000 - o.coin).toFixed(2),
+            total_coin_sent: o.coin.toFixed(2),
+          });
+        });
+
+        it('a limit one coin short: 400, still rejected', async () => {
+          const o = await rejectedOrder();
+          const before = await trail(o.id);
+          await setLimit(o.coin - 1);
+          expect(codeOf(await override(o.id, asAdmin).expect(400))).toBe(
+            'INSUFFICIENT_COIN_LIMIT',
+          );
+          expect(await trail(o.id)).toEqual(before);
+          expect((await limits()).coin_limit).toBe((o.coin - 1).toFixed(2));
+          expect(injectCoin).not.toHaveBeenCalled();
+        });
+
+        it('not the holder: 403', async () => {
+          const o = await rejectedOrder();
+          await delegate(false);
+          expect(codeOf(await override(o.id, asAdmin).expect(403))).toBe(
+            'APPROVAL_NOT_DELEGATED',
+          );
+          expect((await row(o.id)).payment_status).toBe('rejected');
+          expect(injectCoin).not.toHaveBeenCalled();
+        });
+
+        it('a refused send gives the limit back', async () => {
+          const o = await rejectedOrder();
+          const before = await trail(o.id);
+          refuse();
+          await override(o.id, asAdmin).expect(502);
+          expect(await trail(o.id)).toEqual(before);
+          expect(await limits()).toMatchObject({
+            coin_limit: '100000.00',
+            total_coin_sent: '0.00',
+          });
+        });
+
+        it('a lost claim gives the limit back, with and without the flag', async () => {
+          const taken = await rejectedOrder();
+          const lost = await midRequest(
+            () => override(taken.id).expect(201),
+            () => override(taken.id, asAdmin),
+          );
+          expect(lost.status).toBe(409);
+
+          const o = await order();
+          const noFlag = await midRequest(
+            () => reject(o.id).expect(201),
+            () => approve(o.id, asAdmin),
+          );
+          expect(noFlag.status).toBe(409);
+          expect((await row(o.id)).payment_status).toBe('rejected');
+          expect(await limits()).toMatchObject({
+            coin_limit: '100000.00',
+            total_coin_sent: '0.00',
+          });
+          expect(injectCoin).toHaveBeenCalledTimes(1);
         });
       });
     });

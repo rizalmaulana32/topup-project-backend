@@ -3,7 +3,9 @@ import { calculateCustomAmountPricing } from '../topup/custom-amount-pricing.uti
 import { PaymentMethod, PaymentStatus } from './entities/transaction.entity';
 import {
   effectivePaymentStatus,
+  isApprovable,
   isHandleable,
+  isRejectionOverridable,
   ManualFields,
   manualExpiresAt,
   manualOrderPricing,
@@ -152,6 +154,27 @@ describe('isHandleable', () => {
   ])('%s → %s', (_, t, expected) => {
     expect(isHandleable(t, NOW)).toBe(expected);
   });
+});
+
+describe('isApprovable / isRejectionOverridable', () => {
+  it.each([
+    [PaymentStatus.PENDING, true, false],
+    [PaymentStatus.EXPIRED, true, false],
+    [PaymentStatus.REJECTED, false, true],
+    [PaymentStatus.PAID, false, false],
+    [PaymentStatus.CANCELLED, false, false],
+    [PaymentStatus.FAILED, false, false],
+  ])(
+    '%s: approvable %s, overridable %s, at any age',
+    (paymentStatus, approvable, overridable) => {
+      const old = order({ paymentStatus, createdAt: ago(60 * 24 * 365) });
+      expect(isApprovable(old)).toBe(approvable);
+      expect(isRejectionOverridable(old)).toBe(overridable);
+      const linkqu = { ...old, paymentMethod: PaymentMethod.LINKQU };
+      expect(isApprovable(linkqu)).toBe(false);
+      expect(isRejectionOverridable(linkqu)).toBe(false);
+    },
+  );
 });
 
 describe('manualExpiresAt', () => {

@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiBody,
   ApiForbiddenResponse,
   ApiOperation,
   ApiTags,
@@ -22,6 +23,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import { AuthenticatedUser } from '../auth/types/jwt-payload';
 import { UserRole } from '../users/entities/user.entity';
 import { ApprovalHolderGuard } from './approval-holder.guard';
+import { ApproveManualOrderDto } from './dto/approve-manual-order.dto';
 import { ListManualOrdersDto } from './dto/list-manual-orders.dto';
 import { RejectManualOrderDto } from './dto/reject-manual-order.dto';
 import { ManualOrdersService } from './manual-orders.service';
@@ -70,10 +72,20 @@ export class ManualOrdersController {
   @Post(':id/approve')
   @ApiOperation({
     summary:
-      'Approve: sends coin_amount to the Momo ID and credits referral commission like a LinkQu payment. The delegated admin also pays coin_amount from coin_limit (given back when the provider refuses, kept when the outcome is unknown); a superadmin has no limit. Pending (confirmed or not) or expired < 24 h. 400 INSUFFICIENT_COIN_LIMIT with `data: { coin_limit, needed }`, 409 ORDER_ALREADY_HANDLED / ORDER_NOT_APPROVABLE / DUPLICATE_COIN_SEND, 502 COIN_SEND_REJECTED (order restored, retry allowed) / COIN_SEND_UNKNOWN (stays paid; check Riwayat Kirim Koin).',
+      'Approve: sends coin_amount to the Momo ID and credits referral commission like a LinkQu payment. The delegated admin also pays coin_amount from coin_limit (given back when the provider refuses, kept when the outcome is unknown); a superadmin has no limit. No age limit: pending (confirmed or not) or expired; with `override_rejection: true` also a rejected order (can_approve_rejected), which goes back to rejected when the provider refuses. The body is optional. 400 for a non-boolean override_rejection, 400 INSUFFICIENT_COIN_LIMIT with `data: { coin_limit, needed }`, 409 ORDER_ALREADY_HANDLED (paid, or rejected without override_rejection) / ORDER_NOT_APPROVABLE (it changed meanwhile) / DUPLICATE_COIN_SEND, 502 COIN_SEND_REJECTED (order restored, retry allowed) / COIN_SEND_UNKNOWN (stays paid; check Riwayat Kirim Koin).',
   })
-  async approve(@Param('id') id: string, @Req() request: AdminRequest) {
-    const data = await this.manualOrdersService.approve(id, request.user);
+  @ApiBody({ type: ApproveManualOrderDto, required: false })
+  async approve(
+    @Param('id') id: string,
+    // Not `| undefined`: a union type makes ValidationPipe skip the DTO.
+    @Body() dto: ApproveManualOrderDto,
+    @Req() request: AdminRequest,
+  ) {
+    const data = await this.manualOrdersService.approve(
+      id,
+      request.user,
+      dto.override_rejection,
+    );
     return { success: true, data };
   }
 

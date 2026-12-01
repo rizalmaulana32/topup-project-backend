@@ -28,9 +28,12 @@ import {
   Transaction,
 } from '../transactions/entities/transaction.entity';
 import {
+  APPROVABLE_SQL,
   effectivePaymentStatus,
   HANDLEABLE_SQL,
+  isApprovable,
   isHandleable,
+  isRejectionOverridable,
   MANUAL_SQL,
   MANUAL_STATUSES,
   manualExpiresAt,
@@ -50,13 +53,21 @@ const MANUAL_ORDER_PROVIDER_CODE = 'MANUAL_ORDER';
 /** The conditional UPDATE found the order changed under us (another handler, or the customer). */
 class ClaimLost extends Error {}
 
+/** The order row as it was when approve() locked it, just before its claim. */
+interface LockedOrder {
+  payment_status: PaymentStatus;
+  handled_by: string | null;
+  /** text: a JS Date would drop the microseconds. */
+  handled_at: string | null;
+  reject_reason: string | null;
+}
+
 /** PRD §7.2 ManualOrder. */
 export function toManualOrder(
   t: Transaction,
   targetUsername: string | null,
   now = new Date(),
 ) {
-  const handleable = isHandleable(t, now);
   return {
     id: t.id,
     payment_method: t.paymentMethod,
@@ -80,8 +91,9 @@ export function toManualOrder(
     handled_at: t.handledAt,
     reject_reason: t.rejectReason,
     manual_payment: t.manualPaymentSnapshot,
-    can_approve: handleable,
-    can_reject: handleable,
+    can_approve: isApprovable(t),
+    can_reject: isHandleable(t, now),
+    can_approve_rejected: isRejectionOverridable(t),
   };
 }
 
@@ -173,30 +185,52 @@ export class ManualOrdersService {
    * which of two concurrent Approve/Reject wins. A delegated admin's approval
    * and coin_limit are checked in the same transaction, so a lost claim gives
    * the limit back. The coin send runs after the commit - never inside a DB
-   * transaction.
+   * transaction. overrideRejection also claims a rejected
+   * order; without it, a reject that commits first always wins.
    */
-  async approve(id: string, caller: AuthenticatedUser): Promise<ManualOrder> {
+  async approve(
+    id: string,
+    caller: AuthenticatedUser,
+    overrideRejection = false,
+  ): Promise<ManualOrder> {
     const order = await this.findManualOrFail(id);
-    if (!isHandleable(order)) {
+    if (
+      !isApprovable(order) &&
+      !(overrideRejection && isRejectionOverridable(order))
+    ) {
       throw this.notHandleable(order, 'ORDER_NOT_APPROVABLE');
     }
     const coin = Number(order.coinAmount);
     const chargesLimit = caller.role !== UserRole.SUPERADMIN;
 
+    let before: LockedOrder;
     try {
       // Lock order: settings, admin_profiles, transactions (the refund below too).
-      await this.dataSource.transaction(async (manager) => {
+      before = await this.dataSource.transaction(async (manager) => {
         await lockMayApprove(manager, caller);
         if (chargesLimit) {
           await this.manualTopupService.reserveBudget(caller.id, coin, manager);
         }
+        // Waits for a concurrent handler, so this is the state being claimed.
+        const [locked] = await manager.query<LockedOrder[]>(
+          `SELECT t.payment_status, t.handled_by, t.handled_at::text AS handled_at, t.reject_reason
+           FROM transactions t WHERE t.id = $1 FOR UPDATE`,
+          [id],
+        );
+        if (!locked) throw new ClaimLost();
+        const wasRejected = locked.payment_status === PaymentStatus.REJECTED;
+        if (wasRejected && !overrideRejection) throw new ClaimLost();
+        const claimable = wasRejected
+          ? `t.payment_status = 'rejected'`
+          : `t.handled_by IS NULL AND ${APPROVABLE_SQL}`;
         const claimed = await affectedRows(
           manager,
           `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()
-           WHERE t.id = $1 AND t.handled_by IS NULL AND ${MANUAL_SQL} AND ${HANDLEABLE_SQL}`,
+           WHERE t.id = $1 AND ${MANUAL_SQL} AND ${claimable}`,
           [id, caller.id],
         );
         if (!claimed) throw new ClaimLost();
+        return locked;
       });
     } catch (error) {
       if (error instanceof InsufficientCoinLimitError) {
@@ -214,6 +248,13 @@ export class ManualOrdersService {
         );
       }
       throw error;
+    }
+
+    const wasRejected = before.payment_status === PaymentStatus.REJECTED;
+    if (wasRejected) {
+      this.logger.warn(
+        `Manual order ${id}: rejected by user ${before.handled_by} at ${before.handled_at} (reason: ${JSON.stringify(before.reject_reason)}), approve claimed by user ${caller.id}`,
+      );
     }
 
     let result: InjectCoinResult;
@@ -236,7 +277,7 @@ export class ManualOrdersService {
     }
 
     // Success or unknown: the order is done with. Refused: back to "Perlu
-    // dicek", its notification stays. Never throws; not awaited (FCM latency).
+    // dicek" (or to rejected), its notification stays. Never throws; not awaited (FCM latency).
     if (!result.rejected) {
       void this.notificationsService.notifyManualOrderHandled(id);
     }
@@ -278,6 +319,13 @@ export class ManualOrdersService {
               'coinLimit',
               coin,
             );
+          }
+          if (wasRejected) {
+            await manager.query(
+              `UPDATE transactions t SET payment_status = 'rejected', paid_at = NULL, handled_by = $2, handled_at = $3::timestamptz, reject_reason = $4 WHERE t.id = $1`,
+              [id, before.handled_by, before.handled_at, before.reject_reason],
+            );
+            return;
           }
           await manager.query(
             `UPDATE transactions t SET payment_status = ${UNHANDLED_STATUS_SQL}, paid_at = NULL, handled_by = NULL, handled_at = NULL WHERE t.id = $1`,

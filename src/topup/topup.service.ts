@@ -112,7 +112,11 @@ export class TopupService {
       payment_method: transaction.paymentMethod,
       customer_confirmed_at: transaction.customerConfirmedAt,
       unique_code: transaction.uniqueCode,
-      reject_reason: transaction.rejectReason,
+      // Kept on an order approved after all (audit trail), but then not shown.
+      reject_reason:
+        transaction.paymentStatus === PaymentStatus.REJECTED
+          ? transaction.rejectReason
+          : null,
       manual_payment: transaction.manualPaymentSnapshot,
     };
   }

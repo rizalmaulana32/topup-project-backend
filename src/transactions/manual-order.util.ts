@@ -18,7 +18,7 @@ import {
 
 /** Time the customer has to press "Saya sudah bayar". A constant, not a setting. */
 export const MANUAL_ORDER_EXPIRY_MINUTES = 10;
-/** How long an expired order can still be confirmed (late), approved or rejected. */
+/** How long an expired order can still be confirmed (late) or rejected; approving has no limit. */
 export const MANUAL_ORDER_HANDLING_HOURS = 24;
 export const MAX_UNIQUE_CODE = 100;
 /** Above this amount (before the code) an order gets no unique code: gross_amount = amount. */
@@ -91,7 +91,7 @@ export function manualStatusOf(
   }
 }
 
-/** Can an admin still approve or reject it (PRD §5.4-5.6)? */
+/** Can an admin still reject it (PRD §5.4-5.6)? */
 export function isHandleable(t: ManualFields, now = new Date()): boolean {
   if (!isManualPaymentMethod(t.paymentMethod)) return false;
   if (t.paymentStatus === PaymentStatus.PENDING && t.customerConfirmedAt) {
@@ -102,6 +102,27 @@ export function isHandleable(t: ManualFields, now = new Date()): boolean {
     young &&
     (t.paymentStatus === PaymentStatus.PENDING ||
       t.paymentStatus === PaymentStatus.EXPIRED)
+  );
+}
+
+/** Can an admin still approve it without override_rejection? No age limit (2026-12-01), unlike reject. */
+export function isApprovable(
+  t: Pick<Transaction, 'paymentMethod' | 'paymentStatus'>,
+): boolean {
+  return (
+    isManualPaymentMethod(t.paymentMethod) &&
+    (t.paymentStatus === PaymentStatus.PENDING ||
+      t.paymentStatus === PaymentStatus.EXPIRED)
+  );
+}
+
+/** Rejected, so approvable with override_rejection; no age limit (2026-12-01). */
+export function isRejectionOverridable(
+  t: Pick<Transaction, 'paymentMethod' | 'paymentStatus'>,
+): boolean {
+  return (
+    isManualPaymentMethod(t.paymentMethod) &&
+    t.paymentStatus === PaymentStatus.REJECTED
   );
 }
 
@@ -171,12 +192,17 @@ export const MANUAL_SQL = `t.payment_method <> 'linkqu'`;
 /** §5.3: an order still running for its Momo ID. */
 export const RUNNING_SQL = `t.payment_status = 'pending' AND (t.customer_confirmed_at IS NOT NULL OR t.created_at > now() - ${EXPIRY})`;
 
+/** Same rule as isApprovable (combine with MANUAL_SQL). */
+export const APPROVABLE_SQL = `t.payment_status IN ('pending', 'expired')`;
+
 /**
  * §5.2: orders whose total another checkout may not reuse. Includes an
  * approve whose coin send is in flight (paid, provider pending): a refused
- * send restores it to pending/expired, and its total must still be its own.
+ * send restores it to pending/expired/rejected, and its total must still be
+ * its own. Expired and rejected orders hold theirs for 24 h only, although
+ * they stay approvable: 100 codes per amount would run out otherwise.
  */
-export const LIVE_FOR_CODE_SQL = `(t.payment_status = 'pending' OR (t.payment_status = 'expired' AND t.created_at > now() - ${HANDLING}) OR (t.payment_status = 'paid' AND t.provider_status = 'pending'))`;
+export const LIVE_FOR_CODE_SQL = `(t.payment_status = 'pending' OR (t.payment_status = 'expired' AND t.created_at > now() - ${HANDLING}) OR (t.payment_status = 'paid' AND t.provider_status = 'pending') OR (t.payment_status = 'rejected' AND t.handled_at > now() - ${HANDLING}))`;
 
 /** Same rule as isHandleable. */
 export const HANDLEABLE_SQL = `((t.payment_status = 'pending' AND t.customer_confirmed_at IS NOT NULL) OR (t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}))`;
@@ -198,7 +224,7 @@ export const STALE_SQL = `${UNCONFIRMED_PENDING} AND t.created_at <= now() - ${E
 export const TAB_SQL: Record<ManualStatus, string> = {
   awaiting_confirmation: `t.payment_status = 'pending' AND t.customer_confirmed_at IS NOT NULL`,
   awaiting_payment: `${UNCONFIRMED_PENDING} AND t.created_at > now() - ${EXPIRY}`,
-  expired: `(t.payment_status = 'expired' OR (${UNCONFIRMED_PENDING} AND t.created_at <= now() - ${EXPIRY})) AND t.created_at > now() - ${HANDLING}`,
+  expired: `(t.payment_status = 'expired' OR (${UNCONFIRMED_PENDING} AND t.created_at <= now() - ${EXPIRY}))`,
   paid: `t.payment_status = 'paid'`,
   rejected: `t.payment_status = 'rejected'`,
 };
