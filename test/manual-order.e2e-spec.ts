@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   INestApplication,
+  Logger,
   ValidationPipe,
 } from '@nestjs/common';
 import { createHash } from 'crypto';
@@ -2677,25 +2678,65 @@ describe('Manual orders (e2e)', () => {
           expect(await notify(await order())).toEqual([ROOTS]);
         });
 
-        it('Off: the holder with exactly enough limit; one coin short: superadmins', async () => {
+        it('Off: only the holder, on all phones, whatever the limit', async () => {
           const o = await order();
           await delegate(budiId);
-          await setLimit(budiId, o.coin);
-          expect(await notify(o)).toEqual([
-            ['manual_order_confirmed', ['budi']],
-          ]);
-          sent.length = 0;
-          await setLimit(budiId, o.coin - 1);
-          expect(await notify(o)).toEqual([ROOTS]);
+          await push.registerDevice(adminUserId, 'budi-2');
+          for (const limit of [o.coin, o.coin - 1, 0]) {
+            sent.length = 0;
+            await setLimit(budiId, limit);
+            expect(await notify(o)).toEqual([
+              ['manual_order_confirmed', ['budi', 'budi-2']],
+            ]);
+          }
+          await push.unregisterDevice(adminUserId, 'budi-2');
         });
 
-        it('Off with a holder without a token: superadmins', async () => {
-          await setLimit(citraId, 100000);
-          await push.unregisterDevice(citraUserId, 'citra');
-          await delegate(citraId);
-          expect(await notify(await order())).toEqual([ROOTS]);
-          await push.registerDevice(citraUserId, 'citra');
+        it('Off with a holder without a token: nobody, warned without any token', async () => {
+          const warn = jest.spyOn(Logger.prototype, 'warn');
+          try {
+            await push.unregisterDevice(citraUserId, 'citra');
+            await delegate(citraId);
+            const o = await order();
+            expect(await notify(o)).toEqual([]);
+            const messages = warn.mock.calls
+              .map(([message]) => String(message))
+              .filter((message) => message.includes(o.id));
+            expect(messages).toHaveLength(1);
+            expect(messages[0]).toContain(`user ${citraUserId}`);
+            expect(messages[0]).not.toMatch(/root|budi|citra/);
+          } finally {
+            warn.mockRestore();
+            await push.registerDevice(citraUserId, 'citra');
+          }
         });
+
+        it('On, Off, another holder, On again: each order only to whoever approves then', async () => {
+          const at = async (holder: string | null) => {
+            await delegate(holder);
+            sent.length = 0;
+            return [...(await notify(await order()))];
+          };
+          expect(await at(null)).toEqual([ROOTS]);
+          expect(await at(budiId)).toEqual([
+            ['manual_order_confirmed', ['budi']],
+          ]);
+          // Citra has limit 0.
+          expect(await at(citraId)).toEqual([
+            ['manual_order_confirmed', ['citra']],
+          ]);
+          expect(await at(null)).toEqual([ROOTS]);
+        });
+
+        it.each([0, 100000])(
+          'Off with limit %i: handled still reaches every active admin',
+          async (limit) => {
+            await setLimit(budiId, limit);
+            await delegate(budiId);
+            await push.notifyManualOrderHandled((await order()).id);
+            expect(sent).toEqual([HANDLED]);
+          },
+        );
 
         it('a deactivated or deleted holder counts as On, and is no handled recipient', async () => {
           const gone = await newAdmin('Hilang');

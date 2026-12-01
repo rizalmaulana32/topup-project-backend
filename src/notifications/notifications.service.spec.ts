@@ -52,23 +52,24 @@ const row = (
   has_profile: boolean,
 ) => ({ token, role, status, has_profile });
 
-/** A recipient-query row while nobody holds approval (On). */
-const superadmin = (token = 'root') => ({
+const BUDI = '7';
+const CITRA = '8';
+
+/** A recipient-query row; holder_id is null while nobody holds approval (On). */
+const superadmin = (token = 'root', holder_id: string | null = null) => ({
   ...row(token, UserRole.SUPERADMIN, UserStatus.ACTIVE, false),
-  is_holder: false,
-  holder_limit: null as string | null,
-  coin_amount: '50137.00',
+  user_id: '1',
+  holder_id,
 });
-/** An active admin's row; holder_limit is the holder's, on every row. */
+/** An active admin's row. */
 const admin = (
   token: string,
-  is_holder: boolean,
-  holder_limit: string | null,
+  user_id: string,
+  holder_id: string | null = null,
 ) => ({
   ...row(token, UserRole.ADMIN, UserStatus.ACTIVE, true),
-  is_holder,
-  holder_limit,
-  coin_amount: '50137.00',
+  user_id,
+  holder_id,
 });
 
 const ok = { success: true, messageId: 'm' };
@@ -249,12 +250,12 @@ describe('NotificationsService', () => {
     it('On: only active superadmins, never admins with a token', async () => {
       recipients([
         superadmin(),
-        admin('admin', false, null),
+        admin('admin', BUDI),
         {
           ...superadmin('inactive-super'),
           status: UserStatus.INACTIVE,
         },
-        { ...admin('affiliator', false, null), role: UserRole.AFFILIATOR },
+        { ...admin('affiliator', '9'), role: UserRole.AFFILIATOR },
       ]);
 
       await create().notifyManualOrderConfirmed(ORDER);
@@ -266,53 +267,54 @@ describe('NotificationsService', () => {
       });
     });
 
-    it.each([
-      ['above', '50138.00'],
-      ['exactly', '50137.00'],
-    ])(
-      'Off with a limit %s coin_amount: only the holder, all phones',
-      async (_, limit) => {
-        recipients([
-          superadmin(),
-          admin('budi-1', true, limit),
-          admin('budi-2', true, limit),
-          admin('citra', false, limit),
-        ]);
-        await create().notifyManualOrderConfirmed(ORDER);
-        expect(sentTo()).toEqual([
-          ['manual_order_confirmed', ['budi-1', 'budi-2']],
-        ]);
-      },
-    );
-
-    it('Off with too small a limit: superadmins instead', async () => {
+    it('Off: only the holder, all phones', async () => {
       recipients([
-        superadmin(),
-        admin('budi', true, '50136.99'),
-        admin('citra', false, '50136.99'),
+        superadmin('root', BUDI),
+        admin('budi-1', BUDI, BUDI),
+        admin('citra', CITRA, BUDI),
+        admin('budi-2', BUDI, BUDI),
       ]);
       await create().notifyManualOrderConfirmed(ORDER);
-      expect(sentTo()).toEqual([['manual_order_confirmed', ['root']]]);
+      expect(sentTo()).toEqual([
+        ['manual_order_confirmed', ['budi-1', 'budi-2']],
+      ]);
+      expect(warn).not.toHaveBeenCalled();
     });
 
-    it('Off with a holder without a token: superadmins instead', async () => {
-      recipients([superadmin(), admin('citra', false, '999999.00')]);
+    it("never looks at the holder's coin_limit", async () => {
+      recipients([admin('budi', BUDI, BUDI)]);
       await create().notifyManualOrderConfirmed(ORDER);
-      expect(sentTo()).toEqual([['manual_order_confirmed', ['root']]]);
+      const [[sql]] = query.mock.calls as [[string]];
+      const ownSql = sql.replace(APPROVAL_HOLDER_SQL, '');
+      expect(ownSql).not.toMatch(/coin_limit|coin_amount/);
+    });
+
+    it('Off with a holder without a token: nobody, warned without any token', async () => {
+      recipients([
+        superadmin('root-token', BUDI),
+        admin('citra-token', CITRA, BUDI),
+      ]);
+      await create().notifyManualOrderConfirmed(ORDER);
+      expect(sentTo()).toEqual([]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const [[message]] = warn.mock.calls as [[string]];
+      expect(message).toContain(ORDER.id);
+      expect(message).toContain(`user ${BUDI}`);
+      expect(message).not.toMatch(/root-token|citra-token/);
     });
 
     it('a deactivated or deleted chosen admin counts as On', async () => {
-      // APPROVAL_HOLDER_SQL then yields no holder: is_holder false, no limit.
+      // APPROVAL_HOLDER_SQL then yields no holder: holder_id null.
       recipients([
         superadmin(),
-        { ...admin('inactive', false, null), status: UserStatus.INACTIVE },
-        { ...admin('deleted', false, null), has_profile: false },
+        { ...admin('inactive', BUDI), status: UserStatus.INACTIVE },
+        { ...admin('deleted', CITRA), has_profile: false },
       ]);
       await create().notifyManualOrderConfirmed(ORDER);
       expect(sentTo()).toEqual([['manual_order_confirmed', ['root']]]);
     });
 
-    it('reads recipients, holder, limit and order status in one query', async () => {
+    it('reads recipients, holder and order status in one query', async () => {
       recipients([superadmin()]);
       await create().notifyManualOrderConfirmed(ORDER);
       // The second one is the check after sending.
@@ -331,7 +333,7 @@ describe('NotificationsService', () => {
 
     it('handled while the push was being sent: sends manual_order_handled after it', async () => {
       recipients([superadmin()], false);
-      query.mockResolvedValueOnce([superadmin(), admin('budi', true, '1.00')]);
+      query.mockResolvedValueOnce([superadmin(), admin('budi', BUDI)]);
       await create().notifyManualOrderConfirmed(ORDER);
       expect(sentTo()).toEqual([
         ['manual_order_confirmed', ['root']],
@@ -444,12 +446,12 @@ describe('NotificationsService', () => {
     it('goes data-only to every active superadmin and active admin, holder or not', async () => {
       query.mockResolvedValue([
         superadmin(),
-        admin('budi', true, '1.00'),
-        admin('citra', false, '1.00'),
+        admin('budi', BUDI, BUDI),
+        admin('citra', CITRA, BUDI),
         { ...superadmin('inactive-super'), status: UserStatus.INACTIVE },
-        { ...admin('inactive', false, null), status: UserStatus.INACTIVE },
-        { ...admin('deleted', false, null), has_profile: false },
-        { ...admin('affiliator', false, null), role: UserRole.AFFILIATOR },
+        { ...admin('inactive', BUDI), status: UserStatus.INACTIVE },
+        { ...admin('deleted', CITRA), has_profile: false },
+        { ...admin('affiliator', '9'), role: UserRole.AFFILIATOR },
       ]);
       await create().notifyManualOrderHandled(ORDER.id);
       expect(sendEachForMulticast).toHaveBeenCalledTimes(1);

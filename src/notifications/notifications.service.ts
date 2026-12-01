@@ -255,9 +255,9 @@ export class NotificationsService {
   }
 
   /**
-   * On: active superadmins. Off: only the approval holder, unless their
-   * coin_limit is below coin_amount or they have no token - then superadmins,
-   * so the order isn't left to nobody. Order status, holder, limit and tokens
+   * On: active superadmins. Off: only the approval holder, on all their
+   * phones and whatever their coin_limit (they can still reject, or ask for
+   * more); without a token nobody is told. Order status, holder and tokens
    * come from one query: a switch meanwhile can't produce a mixed answer.
    * No rows when the order is no longer awaiting confirmation.
    */
@@ -265,15 +265,14 @@ export class NotificationsService {
     const rows = await this.deviceTokens.query<
       {
         token: string;
+        user_id: string;
         role: UserRole;
         status: UserStatus;
-        is_holder: boolean;
-        holder_limit: string | null;
-        coin_amount: string;
+        /** Same on every row; null = On. */
+        holder_id: string | null;
       }[]
     >(
-      `SELECT dt.token, u.role, u.status, t.coin_amount,
-         u.id IS NOT DISTINCT FROM h.user_id AS is_holder, h.coin_limit AS holder_limit
+      `SELECT dt.token, u.id AS user_id, u.role, u.status, h.user_id AS holder_id
        FROM transactions t
        CROSS JOIN device_tokens dt
        JOIN users u ON u.id = dt.user_id
@@ -281,18 +280,17 @@ export class NotificationsService {
        WHERE t.id = $1 AND ${TAB_SQL.awaiting_confirmation}`,
       [id],
     );
-    const holder = rows.filter(
-      (row) =>
-        row.is_holder && Number(row.holder_limit) >= Number(row.coin_amount),
+    const holderId = rows[0]?.holder_id ?? null;
+    const recipients = rows.filter((row) =>
+      holderId === null
+        ? row.role === UserRole.SUPERADMIN && row.status === UserStatus.ACTIVE
+        : row.user_id === holderId,
     );
-    const recipients =
-      holder.length > 0
-        ? holder
-        : rows.filter(
-            (row) =>
-              row.role === UserRole.SUPERADMIN &&
-              row.status === UserStatus.ACTIVE,
-          );
+    if (holderId !== null && recipients.length === 0) {
+      this.logger.warn(
+        `Manual order ${id}: approval holder user ${holderId} has no device token, nobody was notified`,
+      );
+    }
     return recipients.map((row) => row.token);
   }
 }

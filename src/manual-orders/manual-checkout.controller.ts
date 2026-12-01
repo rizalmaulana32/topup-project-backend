@@ -37,7 +37,7 @@ export class ManualCheckoutController {
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @ApiOperation({
     summary:
-      '"Saya sudah bayar" for a manual order (10/min per client IP): once, within 10 minutes, or late on an order expired less than 24 h ago. Notifies admin phones. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 409 ORDER_NOT_CONFIRMABLE (data: payment_status, customer_confirmed_at).',
+      '"Saya sudah bayar" for a manual order (10/min per client IP): once, within 10 minutes, or late on an order expired less than 24 h ago. Notifies the phones of whoever approves: active superadmins, or only the approval admin while Off. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 409 ORDER_NOT_CONFIRMABLE (data: payment_status, customer_confirmed_at).',
   })
   async confirmPayment(@Param('id') id: string, @Body() dto: PaymentTokenDto) {
     const data = await this.manualCheckoutService.confirmPayment(

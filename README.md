@@ -189,7 +189,7 @@ An admin can create a Partial Berjangka schedule (send `amount_per_send` every `
 
 FCM tokens of the admin mobile app (superadmin and admin). Other roles get `403`; an inactive account or deleted admin gets `403 { statusCode, code: "ADMIN_INACTIVE", message }`. Any admin may register; recipients are chosen when sending:
 
-- `manual_order_confirmed` (notification + `data: { type, transaction_id }`) after "Saya sudah bayar", only while the order still awaits confirmation. On: active superadmins. Off: only the approval admin; active superadmins instead when that admin's `coin_limit` is below the order's `coin_amount` or they have no token.
+- `manual_order_confirmed` (notification + `data: { type, transaction_id }`) after "Saya sudah bayar", only while the order still awaits confirmation. On: active superadmins. Off: only the approval admin, on all their phones and whatever their `coin_limit`; if they have no token, nobody (logged as a warning).
 - `manual_order_handled` (data-only, same `data` keys), so every phone clears that order from its tray: to all active superadmins and admins, after a reject and after an approve that ended in success or unknown. Not when the provider refused (the order is back in "Perlu dicek"). Sent again if the order was handled while `manual_order_confirmed` was still being sent.
 
 Both are `android.priority: high` with a 1 hour TTL.
