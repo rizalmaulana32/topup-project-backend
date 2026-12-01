@@ -24,6 +24,7 @@ import { AuthenticatedUser } from '../auth/types/jwt-payload';
 import { UserRole } from '../users/entities/user.entity';
 import { ApprovalHolderGuard } from './approval-holder.guard';
 import { ApproveManualOrderDto } from './dto/approve-manual-order.dto';
+import { ApprovePreviewDto } from './dto/approve-preview.dto';
 import { ListManualOrdersDto } from './dto/list-manual-orders.dto';
 import { RejectManualOrderDto } from './dto/reject-manual-order.dto';
 import { ManualOrdersService } from './manual-orders.service';
@@ -69,10 +70,26 @@ export class ManualOrdersController {
     return { success: true, data };
   }
 
+  @Get(':id/approve-preview')
+  @ApiOperation({
+    summary:
+      'What approving for received_amount (whole Rupiah, 1 to 2x gross_amount) would send, with the current bonus tiers and margin: `{ order_amount, received_amount, difference, coin_amount, bonus_coin, unique_code_dropped }`, money as decimal strings. Changes nothing. received_amount = gross_amount returns the order as it is. Also for rejected orders. 400 INVALID_RECEIVED_AMOUNT, 409 ORDER_ALREADY_HANDLED, 404 as in approve.',
+  })
+  async previewApprove(
+    @Param('id') id: string,
+    @Query() query: ApprovePreviewDto,
+  ) {
+    const data = await this.manualOrdersService.previewApprove(
+      id,
+      query.received_amount,
+    );
+    return { success: true, data };
+  }
+
   @Post(':id/approve')
   @ApiOperation({
     summary:
-      'Approve: sends coin_amount to the Momo ID and credits referral commission like a LinkQu payment. The delegated admin also pays coin_amount from coin_limit (given back when the provider refuses, kept when the outcome is unknown); a superadmin has no limit. No age limit: pending (confirmed or not) or expired; with `override_rejection: true` also a rejected order (can_approve_rejected), which goes back to rejected when the provider refuses. The body is optional. 400 for a non-boolean override_rejection, 400 INSUFFICIENT_COIN_LIMIT with `data: { coin_limit, needed }`, 409 ORDER_ALREADY_HANDLED (paid, or rejected without override_rejection) / ORDER_NOT_APPROVABLE (it changed meanwhile) / DUPLICATE_COIN_SEND, 502 COIN_SEND_REJECTED (order restored, retry allowed) / COIN_SEND_UNKNOWN (stays paid; check Riwayat Kirim Koin).',
+      'Approve: sends coin_amount to the Momo ID and credits referral commission like a LinkQu payment. The delegated admin also pays coin_amount from coin_limit (given back when the provider refuses, kept when the outcome is unknown); a superadmin has no limit. No age limit: pending (confirmed or not) or expired; with `override_rejection: true` also a rejected order (can_approve_rejected), which goes back to rejected when the provider refuses. The body is optional. `received_amount` + `expected_coin_amount` (coin_amount of approve-preview; both or neither) approve for what was really transferred: gross_amount, coin, bonus and commission follow it, the unique code is dropped, and amount_adjustment keeps the old values (all restored when the provider refuses). 400 for a non-boolean override_rejection, 400 INVALID_RECEIVED_AMOUNT (not whole, < 1, > 2x gross_amount, no coin, or only one of the two), 409 AMOUNT_CHANGED (the coin is no longer expected_coin_amount; nothing changed), 400 INSUFFICIENT_COIN_LIMIT with `data: { coin_limit, needed }`, 409 ORDER_ALREADY_HANDLED (paid, or rejected without override_rejection) / ORDER_NOT_APPROVABLE (it changed meanwhile) / DUPLICATE_COIN_SEND, 502 COIN_SEND_REJECTED (order restored, retry allowed) / COIN_SEND_UNKNOWN (stays paid; check Riwayat Kirim Koin).',
   })
   @ApiBody({ type: ApproveManualOrderDto, required: false })
   async approve(
@@ -81,11 +98,11 @@ export class ManualOrdersController {
     @Body() dto: ApproveManualOrderDto,
     @Req() request: AdminRequest,
   ) {
-    const data = await this.manualOrdersService.approve(
-      id,
-      request.user,
-      dto.override_rejection,
-    );
+    const data = await this.manualOrdersService.approve(id, request.user, {
+      overrideRejection: dto.override_rejection,
+      receivedAmount: dto.received_amount,
+      expectedCoinAmount: dto.expected_coin_amount,
+    });
     return { success: true, data };
   }
 

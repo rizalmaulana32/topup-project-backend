@@ -183,16 +183,23 @@ export class ManualCheckoutService {
     amount: number,
   ): Promise<number> {
     const taken = await manager.query<{ code: number }[]>(
-      `SELECT (t.gross_amount - $1)::int AS code
+      // An adjusted order keeps its original total too: a refused send restores it.
+      `SELECT (x.total - $1)::int AS code
        FROM transactions t
+       CROSS JOIN LATERAL (VALUES
+         (t.gross_amount), ((t.amount_adjustment->>'gross_amount')::numeric)
+       ) x(total)
        WHERE ${MANUAL_SQL} AND ${LIVE_FOR_CODE_SQL}
-         AND t.gross_amount BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
+         AND x.total BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
       [amount],
     );
     // Global sequence: the newest manual order's code + 1 (§5.1, 2026-11-27).
     const [last] = await manager.query<{ unique_code: number }[]>(
-      `SELECT t.unique_code FROM transactions t
-       WHERE ${MANUAL_SQL} AND t.unique_code IS NOT NULL
+      // An order approved for another amount lost its code, but it still took it.
+      `SELECT COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) AS unique_code
+       FROM transactions t
+       WHERE ${MANUAL_SQL}
+         AND COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) IS NOT NULL
        ORDER BY t.created_at DESC LIMIT 1`,
     );
     const code = pickUniqueCode(

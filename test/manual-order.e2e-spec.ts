@@ -1360,6 +1360,7 @@ describe('Manual orders (e2e)', () => {
     'can_approve',
     'can_reject',
     'can_approve_rejected',
+    'amount_adjustment',
   ].sort();
 
   type ListBody = {
@@ -3278,6 +3279,630 @@ describe('Manual orders (e2e)', () => {
             total_coin_sent: '0.00',
           });
           expect(injectCoin).toHaveBeenCalledTimes(1);
+        });
+      });
+    });
+
+    describe('approve for another amount (received_amount)', () => {
+      const codeOf = (res: { body: unknown }) => (res.body as ErrorBody).code;
+      type Json = Record<string, unknown>;
+      const preview = (id: string, received: unknown, auth = asSuperadmin) =>
+        http()
+          .get(`/api/v1/admin/manual-orders/${id}/approve-preview`)
+          .query({ received_amount: received as string })
+          .set(auth);
+      const approveFor = (
+        id: string,
+        received: unknown,
+        coin: unknown,
+        auth = asSuperadmin,
+        extra: Json = {},
+      ) =>
+        approve(id, auth).send({
+          received_amount: received,
+          expected_coin_amount: coin,
+          ...extra,
+        });
+      const whole = async (id: string) =>
+        (
+          await dataSource.query<Json[]>(
+            `SELECT t.*, t.handled_at::text AS handled_at_us FROM transactions t WHERE id = $1`,
+            [id],
+          )
+        )[0];
+      /** Rp 20.000 + code 1, with the 5% tier below: coin 21.001. */
+      const order20001 = async (opts: { confirmed?: boolean } = {}) => {
+        const o = await order(opts);
+        await setRow(
+          o.id,
+          `gross_amount = 20001, unique_code = 1, coin_amount = 21001, bonus_coin = 1000, cost_basis = 21001`,
+        );
+        return o;
+      };
+      const tiers = async (rows: [number, number | null, number][]) => {
+        await dataSource.query(`DELETE FROM bonus_tiers`);
+        for (const r of rows) {
+          await dataSource.query(
+            `INSERT INTO bonus_tiers (min_amount, max_amount, bonus_percent) VALUES ($1, $2, $3)`,
+            r,
+          );
+        }
+      };
+      const margin = (percent: number) =>
+        dataSource.query(
+          `UPDATE platform_settings SET custom_amount_margin_rate = $1`,
+          [percent],
+        );
+      const setLimit = (limit: number) =>
+        dataSource.query(
+          `UPDATE admin_profiles SET coin_limit = $2, total_coin_sent = 0 WHERE user_id = $1`,
+          [adminUserId, limit],
+        );
+      const limits = async () =>
+        (
+          await dataSource.query<
+            { id: string; coin_limit: string; total_coin_sent: string }[]
+          >(
+            `SELECT id, coin_limit, total_coin_sent FROM admin_profiles WHERE user_id = $1`,
+            [adminUserId],
+          )
+        )[0];
+      const delegate = async (on: boolean) =>
+        http()
+          .put('/api/v1/admin/approval-delegation')
+          .set(asSuperadmin)
+          .send({ admin_profile_id: on ? (await limits()).id : null })
+          .expect(200);
+      const refuse = () =>
+        injectCoin.mockResolvedValueOnce({
+          success: false,
+          rejected: true,
+          response: 'user banned',
+        });
+
+      let seededTiers: Json[];
+      let existing: string[];
+      beforeAll(async () => {
+        existing = (
+          await dataSource.query<{ id: string }[]>(
+            `SELECT id FROM transactions`,
+          )
+        ).map((t) => t.id);
+        seededTiers = await dataSource.query<Json[]>(
+          `SELECT min_amount, max_amount, bonus_percent FROM bonus_tiers`,
+        );
+      });
+      beforeEach(async () => {
+        await margin(0);
+        await tiers([
+          [20000, 30000, 5],
+          [30000, null, 10],
+        ]);
+      });
+      afterAll(async () => {
+        // Later suites page through all transactions: leave none behind.
+        for (const [table, column] of [
+          ['commission_logs', 'transaction_id'],
+          ['super_affiliate_commission_logs', 'transaction_id'],
+          ['transactions', 'id'],
+        ]) {
+          await dataSource.query(
+            `DELETE FROM ${table} WHERE ${column} <> ALL($1::varchar[])`,
+            [existing],
+          );
+        }
+        await margin(0);
+        await tiers(
+          seededTiers.map((t) => [
+            Number(t.min_amount),
+            t.max_amount === null ? null : Number(t.max_amount),
+            Number(t.bonus_percent),
+          ]),
+        );
+      });
+
+      it('20.001 -> 20.000: preview matches what approve sends and records', async () => {
+        const o = await order20001();
+        const before = await whole(o.id);
+        const res = await preview(o.id, 20000).expect(200);
+        expect((res.body as Body).data).toEqual({
+          order_amount: '20001.00',
+          received_amount: '20000.00',
+          difference: '-1.00',
+          coin_amount: '21000.00',
+          bonus_coin: '1000.00',
+          unique_code_dropped: true,
+        });
+        expect(await whole(o.id)).toEqual(before);
+
+        const done = await approveFor(o.id, 20000, '21000.00').expect(201);
+        expect((done.body as Body).data).toMatchObject({
+          payment_status: 'paid',
+          provider_status: 'success',
+          amount: '20000.00',
+          gross_amount: '20000.00',
+          unique_code: null,
+          coin_amount: '21000.00',
+          bonus_coin: '1000.00',
+          amount_adjustment: {
+            original_gross_amount: '20001.00',
+            original_unique_code: 1,
+            original_coin_amount: '21001.00',
+            adjusted_by: { id: superadminId, name: 'Root' },
+            adjusted_at: expect.any(String) as string,
+          },
+        });
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+        expect(injectCoin).toHaveBeenCalledWith(
+          expect.objectContaining({ coin: 21000, refId: o.id }),
+        );
+        expect(await whole(o.id)).toMatchObject({
+          cost_basis: '21000.00',
+          amount_adjustment: {
+            gross_amount: '20001.00',
+            unique_code: 1,
+            coin_amount: '21001.00',
+            bonus_coin: '1000.00',
+            cost_basis: '21001.00',
+          },
+        });
+
+        const shown = await statusOf(o.id);
+        expect(shown).toMatchObject({
+          gross_amount: '20000.00',
+          coin_amount: '21000.00',
+          unique_code: null,
+        });
+        expect(JSON.stringify(shown)).not.toMatch(/adjust|20001|Root/i);
+
+        expect(codeOf(await approveFor(o.id, 20000, '21000.00'))).toBe(
+          'ORDER_ALREADY_HANDLED',
+        );
+        expect(codeOf(await preview(o.id, 20000).expect(409))).toBe(
+          'ORDER_ALREADY_HANDLED',
+        );
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['more, same tier', 25000, 0, '26250.00', '1250.00'],
+        ['up into the next tier', 30000, 0, '33000.00', '3000.00'],
+        ['down out of the tier', 19999, 0, '19999.00', '0.00'],
+        ['exactly 2x', 40002, 0, '44002.00', '4000.00'],
+        ['with a margin', 20000, 10, '18900.00', '1000.00'],
+      ])('%s: %i', async (_, received, percent, coin, bonus) => {
+        await margin(percent);
+        const o = await order20001();
+        const res = await preview(o.id, received).expect(200);
+        expect((res.body as Body).data).toMatchObject({
+          coin_amount: coin,
+          bonus_coin: bonus,
+        });
+        await approveFor(o.id, received, coin).expect(201);
+        expect(await whole(o.id)).toMatchObject({
+          gross_amount: `${received}.00`,
+          coin_amount: coin,
+          bonus_coin: bonus,
+          cost_basis: coin,
+        });
+        expect(injectCoin).toHaveBeenCalledWith(
+          expect.objectContaining({ coin: Number(coin) }),
+        );
+      });
+
+      it('an order without a unique code: 300.000 -> 299.000', async () => {
+        const o = await order();
+        await setRow(
+          o.id,
+          `gross_amount = 300000, unique_code = NULL, coin_amount = 330000, bonus_coin = 30000, cost_basis = 330000`,
+        );
+        const res = await preview(o.id, 299000).expect(200);
+        expect((res.body as Body).data).toMatchObject({
+          coin_amount: '328900.00',
+          unique_code_dropped: false,
+        });
+        const done = await approveFor(o.id, 299000, '328900.00').expect(201);
+        expect((done.body as Body).data.amount_adjustment).toMatchObject({
+          original_gross_amount: '300000.00',
+          original_unique_code: null,
+        });
+      });
+
+      it('the exact total: a normal approve on the snapshot, whatever the tiers are now', async () => {
+        const o = await order20001();
+        await tiers([[1, null, 50]]);
+        await margin(20);
+        const res = await preview(o.id, 20001).expect(200);
+        expect((res.body as Body).data).toEqual({
+          order_amount: '20001.00',
+          received_amount: '20001.00',
+          difference: '0.00',
+          coin_amount: '21001.00',
+          bonus_coin: '1000.00',
+          unique_code_dropped: false,
+        });
+        expect(codeOf(await approveFor(o.id, 20001, '1.00').expect(409))).toBe(
+          'AMOUNT_CHANGED',
+        );
+        const done = await approveFor(o.id, 20001, '21001.00').expect(201);
+        expect((done.body as Body).data).toMatchObject({
+          gross_amount: '20001.00',
+          unique_code: 1,
+          coin_amount: '21001.00',
+          amount_adjustment: null,
+        });
+        expect((await whole(o.id)).amount_adjustment).toBeNull();
+      });
+
+      it.each([undefined, {}])(
+        'body %j: the order keeps every amount',
+        async (body) => {
+          const o = await order20001();
+          await tiers([[1, null, 50]]);
+          const call = approve(o.id);
+          const res = await (body ? call.send(body) : call);
+          expect(res.status).toBe(201);
+          expect(await whole(o.id)).toMatchObject({
+            gross_amount: '20001.00',
+            unique_code: 1,
+            coin_amount: '21001.00',
+            bonus_coin: '1000.00',
+            cost_basis: '21001.00',
+            amount_adjustment: null,
+          });
+          expect(injectCoin).toHaveBeenCalledWith(
+            expect.objectContaining({ coin: 21001 }),
+          );
+        },
+      );
+
+      it('unpaid, expired and rejected (with override_rejection) orders', async () => {
+        const unpaid = await order20001({ confirmed: false });
+        await approveFor(unpaid.id, 20000, '21000.00').expect(201);
+
+        const expired = await order20001({ confirmed: false });
+        await ageOrder(expired.id, '30 days');
+        await app.get(ManualCheckoutService).expireStaleOrders();
+        await approveFor(expired.id, 20000, '21000.00').expect(201);
+
+        const rejected = await order20001();
+        await reject(rejected.id, asSuperadmin2, 'Salah').expect(201);
+        await preview(rejected.id, 20000).expect(200);
+        expect(
+          codeOf(await approveFor(rejected.id, 20000, '21000.00').expect(409)),
+        ).toBe('ORDER_ALREADY_HANDLED');
+        expect((await whole(rejected.id)).gross_amount).toBe('20001.00');
+        await approveFor(rejected.id, 20000, '21000.00', asSuperadmin, {
+          override_rejection: true,
+        }).expect(201);
+        expect(injectCoin).toHaveBeenCalledTimes(3);
+      });
+
+      it('cancelled and LinkQu: 404 for both', async () => {
+        const o = await order20001({ confirmed: false });
+        await cancel(o.id, o.token).expect(200);
+        for (const id of [o.id, 'TRX-LINKQU-E2E']) {
+          await preview(id, 20000).expect(404);
+          await approveFor(id, 20000, '21000.00').expect(404);
+        }
+      });
+
+      it.each([
+        0,
+        -1,
+        1.5,
+        '20000',
+        'abc',
+        null,
+        true,
+        [20000],
+        {},
+        40003,
+        1e300,
+      ])('received_amount %j: 400 INVALID_RECEIVED_AMOUNT', async (value) => {
+        const o = await order20001();
+        const before = await whole(o.id);
+        const res = await approveFor(o.id, value, '21000.00').expect(400);
+        expect(codeOf(res)).toBe('INVALID_RECEIVED_AMOUNT');
+        expect(await whole(o.id)).toEqual(before);
+        expect(injectCoin).not.toHaveBeenCalled();
+      });
+
+      it.each(['0', '-1', '1.5', 'abc', '', '40003', '1e4', ['1', '2']])(
+        'preview of %j: 400 INVALID_RECEIVED_AMOUNT',
+        async (value) => {
+          const o = await order20001();
+          expect(codeOf(await preview(o.id, value).expect(400))).toBe(
+            'INVALID_RECEIVED_AMOUNT',
+          );
+        },
+      );
+
+      it('preview without received_amount, or one that gives no coin: 400', async () => {
+        const o = await order20001();
+        const none = await http()
+          .get(`/api/v1/admin/manual-orders/${o.id}/approve-preview`)
+          .set(asSuperadmin);
+        expect(none.status).toBe(400);
+        expect(codeOf(none)).toBe('INVALID_RECEIVED_AMOUNT');
+        await margin(50);
+        expect(codeOf(await preview(o.id, 1).expect(400))).toBe(
+          'INVALID_RECEIVED_AMOUNT',
+        );
+        expect(codeOf(await approveFor(o.id, 1, '0').expect(400))).toBe(
+          'INVALID_RECEIVED_AMOUNT',
+        );
+      });
+
+      it.each([
+        { received_amount: 20000 },
+        { expected_coin_amount: '21000.00' },
+        { received_amount: 20000, expected_coin_amount: 21000 },
+        { received_amount: 20000, expected_coin_amount: null },
+        { received_amount: 20000, expected_coin_amount: '2.1e4' },
+        { received_amount: 20000, expected_coin_amount: ['21000.00'] },
+      ])('%j: 400', async (body) => {
+        const o = await order20001();
+        await approve(o.id).send(body).expect(400);
+        expect((await whole(o.id)).payment_status).toBe('pending');
+        expect(injectCoin).not.toHaveBeenCalled();
+      });
+
+      it('affiliate and super affiliate commission follow the new amount, volumes too', async () => {
+        const users = dataSource.getRepository(User);
+        const person = (name: string, role: UserRole) =>
+          users.save(
+            users.create({
+              name,
+              email: `${name}.adjust.e2e@example.com`,
+              passwordHash: 'x',
+              role,
+              status: UserStatus.ACTIVE,
+            }),
+          );
+        const sa = await person('sa', UserRole.SUPER_AFFILIATE);
+        const [{ id: saId }] = await dataSource.query<{ id: string }[]>(
+          `INSERT INTO super_affiliate_profiles (user_id, referral_code, commission_rate, threshold_amount, bank_name, account_number, account_holder, phone_number, created_by)
+           VALUES ($1, 'SAADJ', 5, 20000, 'BCA', '1', 'SA', '1', $2) RETURNING id`,
+          [sa.id, superadminId],
+        );
+        const aff = await person('aff', UserRole.AFFILIATOR);
+        await dataSource.getRepository(AffiliatorProfile).save({
+          userId: aff.id,
+          affiliateCode: 'AFFADJ',
+          commissionRate: '10.00',
+          bankName: 'BCA',
+          accountNumber: '1',
+          accountHolder: 'Aff',
+          superAffiliateProfileId: saId,
+        });
+        const sold = async () => {
+          const o = await order20001();
+          await setRow(o.id, `referral_code = 'AFFADJ'`);
+          await approveFor(o.id, 20000, '21000.00').expect(201);
+          const amounts = async (table: string) =>
+            (
+              await dataSource.query<{ amount: string }[]>(
+                `SELECT amount FROM ${table} WHERE transaction_id = $1`,
+                [o.id],
+              )
+            ).map((r) => r.amount);
+          return [
+            await amounts('commission_logs'),
+            await amounts('super_affiliate_commission_logs'),
+          ];
+        };
+        const saRule = (mode: string, threshold: number) =>
+          dataSource.query(
+            `UPDATE super_affiliate_profiles SET threshold_mode = $2, threshold_amount = $3 WHERE id = $1`,
+            [saId, mode, threshold],
+          );
+        // 10% of 20.000 minus the bonus 1.000; 5% of 20.000.
+        expect(await sold()).toEqual([['1000.00'], ['1000.00']]);
+        // 20.000 is below 20.001, the old total.
+        await saRule('per_transaction', 20001);
+        expect(await sold()).toEqual([['1000.00'], []]);
+        // Third sale: 60.000 this month, not 60.003.
+        await saRule('monthly_per_affiliate', 60001);
+        expect(await sold()).toEqual([['1000.00'], []]);
+        await saRule('monthly_total_downline', 80000);
+        expect(await sold()).toEqual([['1000.00'], ['1000.00']]);
+      });
+
+      it.each(['pending', 'expired', 'rejected'])(
+        'a refused send puts every column of a %s order back',
+        async (state) => {
+          const o = await order20001({ confirmed: state !== 'expired' });
+          if (state === 'expired') {
+            await ageOrder(o.id, '3 days');
+            await app.get(ManualCheckoutService).expireStaleOrders();
+          }
+          if (state === 'rejected') {
+            await reject(o.id, asSuperadmin2, 'Salah').expect(201);
+            await setRow(
+              o.id,
+              `handled_at = date_trunc('second', now()) + interval '123457 microseconds'`,
+            );
+          }
+          const before = await whole(o.id);
+          expect(before.payment_status).toBe(state);
+          refuse();
+          const res = await approveFor(o.id, 20000, '21000.00', asSuperadmin, {
+            override_rejection: true,
+          }).expect(502);
+          expect(codeOf(res)).toBe('COIN_SEND_REJECTED');
+          expect(await whole(o.id)).toEqual(before);
+          await approve(o.id).send({ override_rejection: true }).expect(201);
+          expect(injectCoin).toHaveBeenLastCalledWith(
+            expect.objectContaining({ coin: 21001 }),
+          );
+        },
+      );
+
+      it('an unknown outcome stays paid/failed with the new amount', async () => {
+        const o = await order20001();
+        injectCoin.mockResolvedValueOnce({
+          success: false,
+          response: 'timeout',
+        });
+        expect(
+          codeOf(await approveFor(o.id, 20000, '21000.00').expect(502)),
+        ).toBe('COIN_SEND_UNKNOWN');
+        expect(await whole(o.id)).toMatchObject({
+          payment_status: 'paid',
+          provider_status: 'failed',
+          gross_amount: '20000.00',
+          coin_amount: '21000.00',
+          amount_adjustment: { gross_amount: '20001.00' },
+        });
+        await approveFor(o.id, 20000, '21000.00').expect(409);
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+      });
+
+      it('two approves at once with different amounts send once', async () => {
+        const o = await order20001();
+        const results = await Promise.all([
+          approveFor(o.id, 20000, '21000.00'),
+          approveFor(o.id, 30000, '33000.00', asSuperadmin2),
+        ]);
+        expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+        expect(injectCoin).toHaveBeenCalledTimes(1);
+        const [{ coin }] = injectCoin.mock.calls[0];
+        expect(Number((await whole(o.id)).coin_amount)).toBe(coin);
+      });
+
+      it('amounts that differ from the unlocked read lose the claim', async () => {
+        const o = await order20001();
+        const repository: Repository<Transaction> = app.get(
+          getRepositoryToken(Transaction),
+        );
+        const real = repository.findOne.bind(repository) as (
+          options: FindOneOptions<Transaction>,
+        ) => Promise<Transaction | null>;
+        const spy = jest
+          .spyOn(repository, 'findOne')
+          .mockImplementationOnce(async (options) => {
+            const loaded = await real(options);
+            await setRow(o.id, `gross_amount = 9000`);
+            return loaded;
+          });
+        const res = await approveFor(o.id, 20000, '21000.00');
+        spy.mockRestore();
+        expect(res.status).toBe(409);
+        expect((await whole(o.id)).payment_status).toBe('pending');
+        expect(injectCoin).not.toHaveBeenCalled();
+      });
+
+      it('keeps the old total from new checkouts while the coin is being sent, and the code sequence going', async () => {
+        const o = await newOrder('5900001', 87000);
+        const taken = Number(o.grossAmount) - 87000;
+        await fillCodes(87000, [taken]);
+        let during: { status: number; body: unknown } | undefined;
+        let sequence: number | undefined;
+        injectCoin.mockImplementationOnce(async () => {
+          during = await checkout({ amount: 87000, target_user_id: '5900002' });
+          const next = await newOrder('5900003', 88000);
+          sequence = Number(next.grossAmount) - 88000;
+          return { success: true, response: 'ok' };
+        });
+        try {
+          await approveFor(o.id, 87500, '96250.00').expect(201);
+          expect(during?.status).toBe(503);
+          expect(sequence).toBe(next(taken));
+          // Delivered: the total is free again.
+          const after = await checkout({
+            amount: 87000,
+            target_user_id: '5900002',
+          }).expect(201);
+          expect((after.body as Body).data.gross_amount).toBe(o.grossAmount);
+        } finally {
+          await dropFillers();
+        }
+      });
+
+      describe('by an admin', () => {
+        beforeEach(async () => {
+          await setLimit(100000);
+          await delegate(true);
+        });
+        afterEach(async () => {
+          await delegate(false);
+          await setLimit(100000);
+        });
+
+        it('limit and total_coin_sent use the new coin', async () => {
+          const o = await order20001();
+          await approveFor(o.id, 20000, '21000.00', asAdmin).expect(201);
+          expect(await limits()).toMatchObject({
+            coin_limit: '79000.00',
+            total_coin_sent: '21000.00',
+          });
+          expect((await whole(o.id)).amount_adjustment).toMatchObject({
+            adjusted_by: { id: adminUserId },
+          });
+        });
+
+        it('a limit too small for the old total but enough for the new amount: 201; the reverse: 400', async () => {
+          const o = await order20001();
+          await setLimit(21000);
+          await approve(o.id, asAdmin).expect(400);
+          const more = await approveFor(
+            o.id,
+            25000,
+            '26250.00',
+            asAdmin,
+          ).expect(400);
+          expect(more.body).toMatchObject({
+            code: 'INSUFFICIENT_COIN_LIMIT',
+            data: { coin_limit: '21000.00', needed: '26250.00' },
+          });
+          expect((await whole(o.id)).gross_amount).toBe('20001.00');
+          await approveFor(o.id, 20000, '21000.00', asAdmin).expect(201);
+          expect((await limits()).coin_limit).toBe('0.00');
+
+          const other = await order20001();
+          await setLimit(21001);
+          await approveFor(other.id, 25000, '26250.00', asAdmin).expect(400);
+          expect((await limits()).coin_limit).toBe('21001.00');
+          await approve(other.id, asAdmin).expect(201);
+        });
+
+        it('tiers changed since the preview: 409 AMOUNT_CHANGED, limit untouched', async () => {
+          const o = await order20001();
+          await preview(o.id, 20000, asAdmin).expect(200);
+          await tiers([[20000, null, 6]]);
+          const before = await whole(o.id);
+          expect(
+            codeOf(
+              await approveFor(o.id, 20000, '21000.00', asAdmin).expect(409),
+            ),
+          ).toBe('AMOUNT_CHANGED');
+          expect(await whole(o.id)).toEqual(before);
+          expect((await limits()).coin_limit).toBe('100000.00');
+          expect(injectCoin).not.toHaveBeenCalled();
+        });
+
+        it('a refused send gives back the new coin', async () => {
+          const o = await order20001();
+          refuse();
+          await approveFor(o.id, 25000, '26250.00', asAdmin).expect(502);
+          expect(await limits()).toMatchObject({
+            coin_limit: '100000.00',
+            total_coin_sent: '0.00',
+          });
+        });
+
+        it('not the holder: 403 for both', async () => {
+          const o = await order20001();
+          await delegate(false);
+          for (const call of [
+            preview(o.id, 20000, asAdmin),
+            approveFor(o.id, 20000, '21000.00', asAdmin),
+          ]) {
+            expect(codeOf(await call.expect(403))).toBe(
+              'APPROVAL_NOT_DELEGATED',
+            );
+          }
         });
       });
     });

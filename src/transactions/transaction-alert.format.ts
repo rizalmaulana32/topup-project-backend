@@ -72,7 +72,10 @@ export function formatTransactionAlert(
     [
       'Nominal',
       `Rp ${num(t.grossAmount)}` +
-        (t.uniqueCode != null ? ` (kode unik ${t.uniqueCode})` : ''),
+        (t.uniqueCode != null ? ` (kode unik ${t.uniqueCode})` : '') +
+        (t.amountAdjustment
+          ? ` (order Rp ${num(t.amountAdjustment.gross_amount)})`
+          : ''),
     ],
     ['Koin', `${num(coin)} (bonus ${num(bonus)})`],
     [

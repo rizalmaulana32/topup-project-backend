@@ -46,6 +46,17 @@ export interface ManualPaymentSnapshot {
   logo_url?: string | null;
 }
 
+/** A manual order's values before an admin approved it for the amount really transferred. */
+export interface AmountAdjustment {
+  gross_amount: string;
+  unique_code: number | null;
+  coin_amount: string | null;
+  bonus_coin: string | null;
+  cost_basis: string | null;
+  adjusted_by: { id: string; name: string };
+  adjusted_at: string;
+}
+
 export enum ProviderStatus {
   PENDING = 'pending',
   SUCCESS = 'success',
@@ -240,6 +251,10 @@ export class Transaction {
   /** Manual orders: that method at checkout time, so later edits/deletes don't change the order. */
   @Column({ name: 'manual_payment_snapshot', type: 'jsonb', nullable: true })
   manualPaymentSnapshot: ManualPaymentSnapshot | null;
+
+  /** Set when approved for another amount than ordered; null otherwise. */
+  @Column({ name: 'amount_adjustment', type: 'jsonb', nullable: true })
+  amountAdjustment: AmountAdjustment | null;
 
   /** Admin/superadmin who approved or rejected the manual order. */
   @Column({ name: 'handled_by', type: 'bigint', nullable: true })

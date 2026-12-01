@@ -10,6 +10,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { AffiliatesService } from '../affiliates/affiliates.service';
 import { AuthenticatedUser } from '../auth/types/jwt-payload';
+import { BonusTiersService } from '../bonus-tiers/bonus-tiers.service';
 import { codedError } from '../common/coded-error.util';
 import { AdminProfile } from '../manual-topup/entities/admin-profile.entity';
 import {
@@ -22,8 +23,10 @@ import type {
   InjectCoinResult,
   ProviderTopUpPort,
 } from '../provider/provider-top-up.port';
+import { SettingsService } from '../settings/settings.service';
 import { TopupService } from '../topup/topup.service';
 import {
+  AmountAdjustment,
   PaymentStatus,
   Transaction,
 } from '../transactions/entities/transaction.entity';
@@ -37,6 +40,7 @@ import {
   MANUAL_SQL,
   MANUAL_STATUSES,
   manualExpiresAt,
+  manualOrderPricing,
   ManualStatus,
   manualStatusOf,
   TAB_SQL,
@@ -60,6 +64,34 @@ interface LockedOrder {
   /** text: a JS Date would drop the microseconds. */
   handled_at: string | null;
   reject_reason: string | null;
+  gross_amount: string;
+  unique_code: number | null;
+  coin_amount: string | null;
+  bonus_coin: string | null;
+  cost_basis: string | null;
+  caller_name: string | null;
+}
+
+/** What approving sends and records; `adjusted` = another amount than ordered. */
+interface ApprovalAmounts {
+  adjusted: boolean;
+  grossAmount: string;
+  coinAmount: string;
+  bonusCoin: string;
+  costBasis: string | null;
+}
+
+/** An admin may type at most this many times the order's total (an extra zero is a typo). */
+const MAX_RECEIVED_FACTOR = 2;
+
+const invalidReceivedAmount = (message: string) =>
+  codedError(HttpStatus.BAD_REQUEST, 'INVALID_RECEIVED_AMOUNT', message);
+
+export interface ApproveOptions {
+  overrideRejection?: boolean;
+  /** Straight from the request; both or neither. */
+  receivedAmount?: unknown;
+  expectedCoinAmount?: string;
 }
 
 /** PRD §7.2 ManualOrder. */
@@ -93,6 +125,15 @@ export function toManualOrder(
     manual_payment: t.manualPaymentSnapshot,
     can_approve: isApprovable(t),
     can_reject: isHandleable(t, now),
+    amount_adjustment: t.amountAdjustment
+      ? {
+          original_gross_amount: t.amountAdjustment.gross_amount,
+          original_unique_code: t.amountAdjustment.unique_code,
+          original_coin_amount: t.amountAdjustment.coin_amount,
+          adjusted_by: t.amountAdjustment.adjusted_by,
+          adjusted_at: t.amountAdjustment.adjusted_at,
+        }
+      : null,
     can_approve_rejected: isRejectionOverridable(t),
   };
 }
@@ -115,6 +156,8 @@ export class ManualOrdersService {
     private readonly topupService: TopupService,
     private readonly transactionsService: TransactionsService,
     private readonly notificationsService: NotificationsService,
+    private readonly bonusTiersService: BonusTiersService,
+    private readonly settingsService: SettingsService,
   ) {}
 
   async list(params: {
@@ -180,19 +223,100 @@ export class ManualOrdersService {
     );
   }
 
+  /** What approve with this received_amount would send. Read-only; a rejected order may be previewed too. */
+  async previewApprove(id: string, receivedAmount: unknown) {
+    const order = await this.findManualOrFail(id);
+    if (!isApprovable(order) && !isRejectionOverridable(order)) {
+      throw this.notHandleable(order, 'ORDER_NOT_APPROVABLE');
+    }
+    const received =
+      typeof receivedAmount === 'string' && /^\d{1,15}$/.test(receivedAmount)
+        ? Number(receivedAmount)
+        : null;
+    const amounts = await this.amountsFor(order, received);
+    return {
+      order_amount: order.grossAmount,
+      received_amount: amounts.grossAmount,
+      difference: (
+        Number(amounts.grossAmount) - Number(order.grossAmount)
+      ).toFixed(2),
+      coin_amount: amounts.coinAmount,
+      bonus_coin: amounts.bonusCoin,
+      unique_code_dropped: amounts.adjusted && order.uniqueCode !== null,
+    };
+  }
+
+  /**
+   * The one calculation behind preview and approve. Without a received
+   * amount, or with exactly the order's total: the order's own snapshot,
+   * never recalculated. Otherwise today's tiers and margin on what was
+   * received, without a unique code.
+   */
+  private async amountsFor(
+    order: Transaction,
+    received: unknown,
+  ): Promise<ApprovalAmounts> {
+    const gross = Number(order.grossAmount);
+    if (received === undefined || received === gross) {
+      return {
+        adjusted: false,
+        grossAmount: order.grossAmount,
+        coinAmount: order.coinAmount ?? '0.00',
+        bonusCoin: order.bonusCoin ?? '0.00',
+        costBasis: order.costBasis,
+      };
+    }
+    if (
+      typeof received !== 'number' ||
+      !Number.isInteger(received) ||
+      received < 1 ||
+      received > gross * MAX_RECEIVED_FACTOR
+    ) {
+      throw invalidReceivedAmount(
+        `received_amount must be a whole number from 1 to ${gross * MAX_RECEIVED_FACTOR}`,
+      );
+    }
+    const [tiers, settings] = await Promise.all([
+      this.bonusTiersService.findAll(),
+      this.settingsService.get(),
+    ]);
+    const pricing = manualOrderPricing(
+      received,
+      tiers,
+      Number(settings.customAmountMarginRate),
+      0,
+    );
+    if (Number(pricing.coinAmount) <= 0) {
+      throw invalidReceivedAmount(
+        `received_amount ${received} is too small to convert to any coin`,
+      );
+    }
+    return { adjusted: true, ...pricing };
+  }
+
   /**
    * PRD §5.5. One atomic claim (UPDATE ... WHERE still unhandled) decides
    * which of two concurrent Approve/Reject wins. A delegated admin's approval
    * and coin_limit are checked in the same transaction, so a lost claim gives
    * the limit back. The coin send runs after the commit - never inside a DB
    * transaction. overrideRejection also claims a rejected
-   * order; without it, a reject that commits first always wins.
+   * order; without it, a reject that commits first always wins. With a
+   * receivedAmount other than the total, the claim also writes the new amounts.
    */
   async approve(
     id: string,
     caller: AuthenticatedUser,
-    overrideRejection = false,
+    {
+      overrideRejection = false,
+      receivedAmount,
+      expectedCoinAmount,
+    }: ApproveOptions = {},
   ): Promise<ManualOrder> {
+    if ((receivedAmount === undefined) !== (expectedCoinAmount === undefined)) {
+      throw invalidReceivedAmount(
+        'received_amount and expected_coin_amount must be sent together',
+      );
+    }
     const order = await this.findManualOrFail(id);
     if (
       !isApprovable(order) &&
@@ -200,7 +324,18 @@ export class ManualOrdersService {
     ) {
       throw this.notHandleable(order, 'ORDER_NOT_APPROVABLE');
     }
-    const coin = Number(order.coinAmount);
+    const amounts = await this.amountsFor(order, receivedAmount);
+    if (
+      expectedCoinAmount !== undefined &&
+      Number(expectedCoinAmount) !== Number(amounts.coinAmount)
+    ) {
+      throw codedError(
+        HttpStatus.CONFLICT,
+        'AMOUNT_CHANGED',
+        `The coin for ${amounts.grossAmount} is now ${amounts.coinAmount}, not ${expectedCoinAmount}`,
+      );
+    }
+    const coin = Number(amounts.coinAmount);
     const chargesLimit = caller.role !== UserRole.SUPERADMIN;
 
     let before: LockedOrder;
@@ -213,21 +348,57 @@ export class ManualOrdersService {
         }
         // Waits for a concurrent handler, so this is the state being claimed.
         const [locked] = await manager.query<LockedOrder[]>(
-          `SELECT t.payment_status, t.handled_by, t.handled_at::text AS handled_at, t.reject_reason
-           FROM transactions t WHERE t.id = $1 FOR UPDATE`,
-          [id],
+          `SELECT t.payment_status, t.handled_by, t.handled_at::text AS handled_at, t.reject_reason,
+             t.gross_amount, t.unique_code, t.coin_amount, t.bonus_coin, t.cost_basis,
+             (SELECT u.name FROM users u WHERE u.id = $2) AS caller_name
+           FROM transactions t WHERE t.id = $1 FOR UPDATE OF t`,
+          [id, caller.id],
         );
         if (!locked) throw new ClaimLost();
+        // The amounts above were worked out from the unlocked read.
+        if (
+          locked.gross_amount !== order.grossAmount ||
+          locked.coin_amount !== order.coinAmount
+        ) {
+          throw new ClaimLost();
+        }
         const wasRejected = locked.payment_status === PaymentStatus.REJECTED;
         if (wasRejected && !overrideRejection) throw new ClaimLost();
         const claimable = wasRejected
           ? `t.payment_status = 'rejected'`
           : `t.handled_by IS NULL AND ${APPROVABLE_SQL}`;
+        const adjustment: AmountAdjustment | null = amounts.adjusted
+          ? {
+              gross_amount: locked.gross_amount,
+              unique_code: locked.unique_code,
+              coin_amount: locked.coin_amount,
+              bonus_coin: locked.bonus_coin,
+              cost_basis: locked.cost_basis,
+              adjusted_by: { id: caller.id, name: locked.caller_name ?? '' },
+              adjusted_at: new Date().toISOString(),
+            }
+          : null;
         const claimed = await affectedRows(
           manager,
-          `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()
+          `UPDATE transactions t SET payment_status = 'paid', paid_at = now(), handled_by = $2, handled_at = now()${
+            adjustment
+              ? ', gross_amount = $3, unique_code = NULL, coin_amount = $4, bonus_coin = $5, cost_basis = $6, amount_adjustment = $7::jsonb'
+              : ''
+          }
            WHERE t.id = $1 AND ${MANUAL_SQL} AND ${claimable}`,
-          [id, caller.id],
+          [
+            id,
+            caller.id,
+            ...(adjustment
+              ? [
+                  amounts.grossAmount,
+                  amounts.coinAmount,
+                  amounts.bonusCoin,
+                  amounts.costBasis,
+                  JSON.stringify(adjustment),
+                ]
+              : []),
+          ],
         );
         if (!claimed) throw new ClaimLost();
         return locked;
@@ -238,7 +409,7 @@ export class ManualOrdersService {
           HttpStatus.BAD_REQUEST,
           'INSUFFICIENT_COIN_LIMIT',
           error.message,
-          { coin_limit: error.coinLimit, needed: order.coinAmount },
+          { coin_limit: error.coinLimit, needed: amounts.coinAmount },
         );
       }
       if (error instanceof ClaimLost) {
@@ -254,6 +425,12 @@ export class ManualOrdersService {
     if (wasRejected) {
       this.logger.warn(
         `Manual order ${id}: rejected by user ${before.handled_by} at ${before.handled_at} (reason: ${JSON.stringify(before.reject_reason)}), approve claimed by user ${caller.id}`,
+      );
+    }
+
+    if (amounts.adjusted) {
+      this.logger.warn(
+        `Manual order ${id}: amount ${before.gross_amount} -> ${amounts.grossAmount}, coin ${before.coin_amount} -> ${amounts.coinAmount}, by user ${caller.id}`,
       );
     }
 
@@ -301,8 +478,8 @@ export class ManualOrdersService {
         `crediting commission (code ${order.referralCode})`,
         () =>
           this.topupService.creditReferralCommission(
-            order,
-            Number(order.bonusCoin ?? 0),
+            { ...order, grossAmount: amounts.grossAmount },
+            Number(amounts.bonusCoin),
           ),
       );
       return this.findOne(id);
@@ -318,6 +495,19 @@ export class ManualOrdersService {
               { userId: caller.id },
               'coinLimit',
               coin,
+            );
+          }
+          if (amounts.adjusted) {
+            await manager.query(
+              `UPDATE transactions t SET gross_amount = $2, unique_code = $3, coin_amount = $4, bonus_coin = $5, cost_basis = $6, amount_adjustment = NULL WHERE t.id = $1`,
+              [
+                id,
+                before.gross_amount,
+                before.unique_code,
+                before.coin_amount,
+                before.bonus_coin,
+                before.cost_basis,
+              ],
             );
           }
           if (wasRejected) {

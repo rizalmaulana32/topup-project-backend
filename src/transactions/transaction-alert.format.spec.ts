@@ -65,6 +65,20 @@ describe('formatTransactionAlert: succeeded', () => {
     expect(out).toContain('Diproses  Ricky');
   });
 
+  it('an adjusted order shows what was received and what was ordered', () => {
+    const out = succeeded(
+      make({
+        paymentMethod: PaymentMethod.MANUAL_QRIS,
+        grossAmount: '20000.00',
+        amountAdjustment: {
+          gross_amount: '20001.00',
+        } as Transaction['amountAdjustment'],
+      }),
+    );
+    expect(out).toContain('Nominal   Rp 20.000 (order Rp 20.001)');
+    expect(out).not.toContain('kode unik');
+  });
+
   it('Manual qris without snapshot falls back to the payment_method label', () => {
     const out = succeeded(make({ paymentMethod: PaymentMethod.MANUAL_QRIS }));
     expect(out).toContain('Metode    QRIS Manual');
