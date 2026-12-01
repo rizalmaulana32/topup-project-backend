@@ -130,7 +130,7 @@ export class ManualCheckoutService {
         );
       }
 
-      // Above Rp 300.000 no code (§5.1, 2026-11-30): gross_amount = amount.
+      // From Rp 300.000 no code (§5.1, 2026-12-01): gross_amount = amount.
       const uniqueCode = needsUniqueCode(dto.amount)
         ? await this.pickCode(manager, dto.amount)
         : null;

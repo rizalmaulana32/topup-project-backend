@@ -10,6 +10,7 @@ import {
   manualExpiresAt,
   manualOrderPricing,
   manualStatusOf,
+  needsUniqueCode,
   newPaymentToken,
   paymentTokenMatches,
   pickUniqueCode,
@@ -45,6 +46,16 @@ describe('manualOrderPricing', () => {
     expect(manualOrderPricing(100000, [], 0, 9).coinAmount).toBe(
       (noExtra.coinAmount + 9).toFixed(2),
     );
+  });
+});
+
+describe('needsUniqueCode', () => {
+  it.each([
+    [299999, true],
+    [300000, false],
+    [300001, false],
+  ])('%i → %s', (amount, expected) => {
+    expect(needsUniqueCode(amount)).toBe(expected);
   });
 });
 

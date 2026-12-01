@@ -21,10 +21,10 @@ export const MANUAL_ORDER_EXPIRY_MINUTES = 10;
 /** How long an expired order can still be confirmed (late) or rejected; approving has no limit. */
 export const MANUAL_ORDER_HANDLING_HOURS = 24;
 export const MAX_UNIQUE_CODE = 100;
-/** Above this amount (before the code) an order gets no unique code: gross_amount = amount. */
-export const UNIQUE_CODE_MAX_AMOUNT = 300000;
+/** From this amount (before the code) an order gets no unique code: gross_amount = amount. */
+export const UNIQUE_CODE_BELOW_AMOUNT = 300000;
 export const needsUniqueCode = (amount: number) =>
-  amount <= UNIQUE_CODE_MAX_AMOUNT;
+  amount < UNIQUE_CODE_BELOW_AMOUNT;
 
 export type ManualStatus =
   | 'awaiting_confirmation'
