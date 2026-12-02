@@ -24,7 +24,11 @@ import {
 import { AffiliatesService } from '../affiliates/affiliates.service';
 import { AffiliatorProfile } from '../affiliates/entities/affiliator-profile.entity';
 import { insertWithOrderId } from '../common/utils/id-generator.util';
-import { countByGroups } from '../common/utils/list-query.util';
+import {
+  countByGroups,
+  escapeLike,
+  whereJakartaDate,
+} from '../common/utils/list-query.util';
 import {
   assertReferralCodeAvailable,
   generateUniqueReferralCode,
@@ -519,11 +523,19 @@ export class ManualTopupService {
   /**
    * Manual transfer history (one row per send), newest first. scope: createdBy
    * = one admin's sends, referralCodes = sends made under those affiliate
-   * codes, {} = everyone's (superadmin).
+   * codes, {} = everyone's (superadmin). Filters only narrow the scope:
+   * range = sent_at days (inclusive, Asia/Jakarta), q = momo_user_id prefix
+   * or customer_name substring.
    */
   async findSends(
     scope: { createdBy?: string; referralCodes?: string[] },
-    params: { status?: ManualTopupSendStatus; limit: number; offset: number },
+    params: {
+      status?: ManualTopupSendStatus;
+      range?: { dateFrom: string; dateTo: string };
+      q?: string;
+      limit: number;
+      offset: number;
+    },
   ): Promise<{
     items: { send: ManualTopupSend; manualTopup: ManualTopup | undefined }[];
     total: number;
@@ -550,6 +562,20 @@ export class ManualTopupService {
     }
     if (params.status) {
       qb.andWhere('send.status = :status', { status: params.status });
+    }
+    // sent_at is TIMESTAMP without zone: whereJakartaDate, not jakartaMidnight.
+    whereJakartaDate(
+      qb,
+      'send.sent_at',
+      params.range?.dateFrom,
+      params.range?.dateTo,
+    );
+    if (params.q) {
+      const q = escapeLike(params.q);
+      qb.andWhere(
+        '(topup.momo_user_id ILIKE :qPrefix OR topup.customer_name ILIKE :qAnywhere)',
+        { qPrefix: `${q}%`, qAnywhere: `%${q}%` },
+      );
     }
     const [sends, total] = await qb.getManyAndCount();
 

@@ -14,6 +14,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuthenticatedUser } from '../auth/types/jwt-payload';
+import { toDateRange } from '../common/utils/list-query.util';
 import { UserRole } from '../users/entities/user.entity';
 import { CreateManualTopupDto } from './dto/create-manual-topup.dto';
 import { ListManualTopupsDto } from './dto/list-manual-topups.dto';
@@ -151,7 +152,7 @@ export class AdminPanelController {
   @Get('transfers')
   @ApiOperation({
     summary:
-      'Full coin transfer history: every individual send across all own manual top-ups, newest first, filterable by status (success/failed)',
+      'Full coin transfer history: every individual send across all own manual top-ups, newest first. Filters: status (success/failed), date_from/date_to (inclusive YYYY-MM-DD, Asia/Jakarta, on sent_at; one = that day, max 366 days), q (1-64 chars: momo_user_id prefix or customer_name substring). admin_id is refused (400)',
   })
   async listTransfers(
     @Query() query: ListTransferHistoryDto,
@@ -161,6 +162,8 @@ export class AdminPanelController {
       { createdBy: request.user.id },
       {
         status: query.status,
+        range: toDateRange(query),
+        q: query.q,
         limit: query.limit ?? 20,
         offset: query.offset ?? 0,
       },

@@ -4,6 +4,8 @@ import {
   And,
   DataSource,
   EntityManager,
+  FindOptionsWhere,
+  ILike,
   In,
   LessThan,
   MoreThan,
@@ -11,6 +13,7 @@ import {
   Not,
   Repository,
 } from 'typeorm';
+import { escapeLike, jakartaMidnight } from '../common/utils/list-query.util';
 import {
   CoinSend,
   CoinSendStatus,
@@ -59,28 +62,34 @@ export class CoinSendGuard {
     status?: CoinSendStatus;
     /** Inclusive YYYY-MM-DD, Asia/Jakarta. */
     range?: { dateFrom: string; dateTo: string };
+    /** target_user_id starting with q, or ref_id exactly q. */
+    q?: string;
     limit: number;
     offset: number;
   }): Promise<[CoinSend[], number]> {
-    // WIB is a fixed UTC+7 (no DST), so midnight is a plain offset.
-    const midnight = (date: string, plusDays = 0) =>
-      new Date(Date.parse(`${date}T00:00:00+07:00`) + plusDays * 86_400_000);
+    const where: FindOptionsWhere<CoinSend> = {
+      ...(filter.range && {
+        createdAt: And(
+          MoreThanOrEqual(jakartaMidnight(filter.range.dateFrom)),
+          LessThan(jakartaMidnight(filter.range.dateTo, 1)),
+        ),
+      }),
+      ...(filter.channel && {
+        source:
+          filter.channel === 'manual'
+            ? In(MANUAL_COIN_SEND_SOURCES)
+            : Not(In(MANUAL_COIN_SEND_SOURCES)),
+      }),
+      ...(filter.status && { status: filter.status }),
+    };
     return this.coinSendRepository.findAndCount({
-      where: {
-        ...(filter.range && {
-          createdAt: And(
-            MoreThanOrEqual(midnight(filter.range.dateFrom)),
-            LessThan(midnight(filter.range.dateTo, 1)),
-          ),
-        }),
-        ...(filter.channel && {
-          source:
-            filter.channel === 'manual'
-              ? In(MANUAL_COIN_SEND_SOURCES)
-              : Not(In(MANUAL_COIN_SEND_SOURCES)),
-        }),
-        ...(filter.status && { status: filter.status }),
-      },
+      // An array is OR-ed: each branch keeps every other filter.
+      where: filter.q
+        ? [
+            { ...where, targetUserId: ILike(`${escapeLike(filter.q)}%`) },
+            { ...where, refId: filter.q },
+          ]
+        : where,
       order: { createdAt: 'DESC', id: 'DESC' },
       take: filter.limit,
       skip: filter.offset,

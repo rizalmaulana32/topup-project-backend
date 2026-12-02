@@ -19,6 +19,7 @@ import {
 } from '@nestjs/swagger';
 import { Request } from 'express';
 import { toJakartaTime, toXlsxFile } from '../common/utils/xlsx.util';
+import { toDateRange } from '../common/utils/list-query.util';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
@@ -32,7 +33,7 @@ import { ListManualTopupsDto } from './dto/list-manual-topups.dto';
 import { UpdateAdminDto } from './dto/update-admin.dto';
 import { AdminProfile } from './entities/admin-profile.entity';
 import { ManualTopup, ManualTopupStatus } from './entities/manual-topup.entity';
-import { ListTransferHistoryDto } from './dto/list-transfer-history.dto';
+import { ListManualTransfersDto } from './dto/list-transfer-history.dto';
 import {
   ManualTopupSend,
   ManualTopupSendStatus,
@@ -344,13 +345,15 @@ export class ManualTopupController {
   @Get('manual-transfers')
   @ApiOperation({
     summary:
-      'Manual transaction history across all admins: every individual send, newest first, filterable by status (success/failed/unknown)',
+      "Manual transaction history across all admins: every individual send, newest first. Filters: status (success/failed/unknown), date_from/date_to (inclusive YYYY-MM-DD, Asia/Jakarta, on sent_at; one = that day, max 366 days), q (1-64 chars: momo_user_id prefix or customer_name substring), admin_id (the top-up creator's user id)",
   })
-  async listManualTransfers(@Query() query: ListTransferHistoryDto) {
+  async listManualTransfers(@Query() query: ListManualTransfersDto) {
     const result = await this.manualTopupService.findSends(
-      {},
+      { createdBy: query.admin_id },
       {
         status: query.status,
+        range: toDateRange(query),
+        q: query.q,
         limit: query.limit ?? 20,
         offset: query.offset ?? 0,
       },

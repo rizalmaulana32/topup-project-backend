@@ -1,5 +1,13 @@
-import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Length,
+  Max,
+  Min,
+} from 'class-validator';
 import type { CoinSendStatus } from '../../provider/entities/coin-send.entity';
 import { CoinSendChartDto } from './coin-send-chart.dto';
 
@@ -12,6 +20,15 @@ export class ListCoinSendsDto extends CoinSendChartDto {
   @IsOptional()
   @IsIn(['pending', 'success', 'rejected', 'unknown'])
   status?: CoinSendStatus;
+
+  /** Trimmed, 1-64 chars: target_user_id starting with q, or ref_id exactly q (wildcards literal). */
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @Length(1, 64)
+  q?: string;
 
   @IsOptional()
   @Type(() => Number)

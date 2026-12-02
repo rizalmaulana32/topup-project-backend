@@ -159,6 +159,8 @@ Everything here needs a superadmin JWT. There's no self-registration for admins 
 | `POST` | `/admin/withdrawals/:id/reject` | Decline a withdrawal before it's sent to Duitku (bad bank details, fraud, etc.) — refunds the locked balance |
 | `GET` | `/admin/transactions` | Monitor all transactions, paginated |
 | `GET` | `/admin/provider/balance` | Check the merchant's remaining coin balance with the Provider Top-Up vendor (MomoLive) |
+| `GET` | `/admin/provider/coin-sends` | Every coin send to MomoLive, newest first. `?channel=linkqu\|manual&status=pending\|success\|rejected\|unknown&date_from=&date_to=&q=&limit&offset`: dates inclusive YYYY-MM-DD (Asia/Jakarta, one = that day, max 366 days, none = all time); `q` (1–64 chars, trimmed) = `target_user_id` starting with `q` or `ref_id` exactly `q`. Unknown parameters → `400` |
+| `GET` | `/admin/manual-transfers` | Manual transaction history across all admins (one row per send), newest first. `?status=success\|failed\|unknown&date_from=&date_to=&q=&admin_id=&limit&offset`: dates on `sent_at` as above; `q` (1–64 chars) = `momo_user_id` starting with `q` or `customer_name` containing it (`%`, `_` match literally); `admin_id` = the top-up creator's user id |
 | `POST` | `/admin/provider/coin-transfer` | Manually transfer coins to a player via the Provider Top-Up vendor. Body: `{ target_user_id, target_zone_id?, coin, reason }`. Support/compensation use only — bypasses payment entirely |
 | `GET` | `/admin/duitku/balance` | Check the merchant's Duitku disbursement balance. Currently always returns a rejection — disbursement isn't provisioned on this account yet |
 | `GET` | `/admin/platform/balance` | Check the platform's own accumulated revenue balance (sellingPrice − basePrice − commission, credited per paid transaction) |
@@ -183,7 +185,7 @@ An admin can create a Partial Berjangka schedule (send `amount_per_send` every `
 | `GET` | `/admin-panel/manual-topups` | Own manual top-ups. `?status=active\|completed\|cancelled\|paused&limit&offset` |
 | `GET` | `/admin-panel/manual-topups/:id/sends` | Per-send history of one own top-up (someone else's → `404`) |
 | `POST` | `/admin-panel/manual-topups/:id/pause` / `resume` / `cancel` | Manage one own schedule |
-| `GET` | `/admin-panel/transfers` | Every individual coin send across all own top-ups, newest first. `?status=success\|failed&limit&offset` |
+| `GET` | `/admin-panel/transfers` | Every individual coin send across all own top-ups, newest first. `?status=success\|failed&date_from=&date_to=&q=&limit&offset`, filters as in `GET /admin/manual-transfers`; `admin_id` → `400`. Same filters (no `admin_id`) on `GET /affiliate/manual-transactions` and `GET /super-affiliate/manual-transactions` |
 
 ### Admin app devices (roles `superadmin` and `admin`)
 

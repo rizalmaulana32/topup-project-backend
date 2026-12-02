@@ -5,6 +5,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuthenticatedUser } from '../auth/types/jwt-payload';
+import { toDateRange } from '../common/utils/list-query.util';
 import { UserRole } from '../users/entities/user.entity';
 import { ListTransferHistoryDto } from './dto/list-transfer-history.dto';
 import { toTransferResponse } from './manual-topup.controller';
@@ -29,7 +30,7 @@ export class ManualHistoryController {
   @Roles(UserRole.AFFILIATOR)
   @ApiOperation({
     summary:
-      'Manual top-up sends made with your affiliate code, newest first, filterable by status',
+      'Manual top-up sends made with your affiliate code, newest first. Filters: status, date_from/date_to (inclusive YYYY-MM-DD, Asia/Jakarta; one = that day, max 366 days), q (1-64 chars: momo_user_id prefix or customer_name substring). admin_id is refused (400)',
   })
   affiliate(@Query() query: ListTransferHistoryDto, @Req() req: AuthedRequest) {
     return this.list(query, req.user.id, UserRole.AFFILIATOR);
@@ -39,7 +40,7 @@ export class ManualHistoryController {
   @Roles(UserRole.SUPER_AFFILIATE)
   @ApiOperation({
     summary:
-      "Manual top-up sends made with any downline affiliate's code, newest first, filterable by status",
+      "Manual top-up sends made with any downline affiliate's code, newest first. Filters: status, date_from/date_to (inclusive YYYY-MM-DD, Asia/Jakarta; one = that day, max 366 days), q (1-64 chars: momo_user_id prefix or customer_name substring). admin_id is refused (400)",
   })
   superAffiliate(
     @Query() query: ListTransferHistoryDto,
@@ -61,7 +62,13 @@ export class ManualHistoryController {
     );
     const result = await this.manualTopupService.findSends(
       { referralCodes },
-      { status: query.status, limit, offset },
+      {
+        status: query.status,
+        range: toDateRange(query),
+        q: query.q,
+        limit,
+        offset,
+      },
     );
     return {
       success: true,

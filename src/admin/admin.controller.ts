@@ -38,6 +38,7 @@ import { parseWhatsappNumber } from '../settings/whatsapp-number';
 import { UsersService } from '../users/users.service';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { toJakartaTime, toXlsxFile } from '../common/utils/xlsx.util';
+import { toDateRange } from '../common/utils/list-query.util';
 import {
   AffiliatesService,
   toLinkedAdmin,
@@ -1098,7 +1099,7 @@ export class AdminController {
   @Get('provider/coin-sends')
   @ApiOperation({
     summary:
-      'Every coin send to MomoLive, newest first: coin sent, merchant balance before/after (null when unknown or failed), split by channel (linkqu = paid checkout, manual = manual top-up or admin transfer). date_from/date_to as in the chart (inclusive, Asia/Jakarta); omitted = all time.',
+      'Every coin send to MomoLive, newest first: coin sent, merchant balance before/after (null when unknown or failed), split by channel (linkqu = paid checkout, manual = manual top-up or admin transfer). date_from/date_to as in the chart (inclusive, Asia/Jakarta); omitted = all time. q (1-64 chars, trimmed) = target_user_id starting with q, or ref_id exactly q.',
   })
   async listCoinSends(@Query() query: ListCoinSendsDto) {
     const limit = query.limit ?? 20;
@@ -1107,6 +1108,7 @@ export class AdminController {
       channel: query.channel,
       status: query.status,
       range: toDateRange(query),
+      q: query.q,
       limit,
       offset,
     });
@@ -1287,20 +1289,6 @@ export class AdminController {
       },
     };
   }
-}
-
-/** Inclusive YYYY-MM-DD (Asia/Jakarta); only one side given = that single day. */
-function toDateRange(query: CoinSendChartDto) {
-  const dateFrom = query.date_from ?? query.date_to;
-  if (!dateFrom) return undefined;
-  const dateTo = query.date_to ?? dateFrom;
-  if (dateFrom > dateTo) {
-    throw new BadRequestException('date_from must not be after date_to');
-  }
-  if (Date.parse(dateTo) - Date.parse(dateFrom) > 365 * 86_400_000) {
-    throw new BadRequestException('Date range must be at most 366 days');
-  }
-  return { dateFrom, dateTo };
 }
 
 function toCoinSendItem(send: CoinSend) {

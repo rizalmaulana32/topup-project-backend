@@ -1,10 +1,43 @@
+import { BadRequestException } from '@nestjs/common';
 import type { ObjectLiteral, SelectQueryBuilder } from 'typeorm';
+
+/**
+ * date_from/date_to (YYYY-MM-DD, inclusive, Asia/Jakarta) to a range; only
+ * one side given = that single day, neither = undefined (caller's default).
+ * 400 when reversed or longer than 366 days.
+ */
+export function toDateRange(query: { date_from?: string; date_to?: string }) {
+  const dateFrom = query.date_from ?? query.date_to;
+  if (!dateFrom) return undefined;
+  const dateTo = query.date_to ?? dateFrom;
+  if (dateFrom > dateTo) {
+    throw new BadRequestException('date_from must not be after date_to');
+  }
+  if (Date.parse(dateTo) - Date.parse(dateFrom) > 365 * 86_400_000) {
+    throw new BadRequestException('Date range must be at most 366 days');
+  }
+  return { dateFrom, dateTo };
+}
+
+/**
+ * The instant Asia/Jakarta midnight starts `date` (+ plusDays) - for
+ * TIMESTAMPTZ columns. WIB is a fixed UTC+7 (no DST), so a plain offset.
+ */
+export function jakartaMidnight(date: string, plusDays = 0): Date {
+  return new Date(Date.parse(`${date}T00:00:00+07:00`) + plusDays * 86_400_000);
+}
+
+/** Escapes LIKE/ILIKE wildcards (default escape char is backslash). */
+export function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
 
 /**
  * date_from/date_to (YYYY-MM-DD, inclusive) as Asia/Jakarta calendar days.
  * The columns are TIMESTAMP without zone written by now() in the session's
  * TimeZone, so Jakarta midnight is converted back into that zone - correct
- * whatever TimeZone the DB server runs in.
+ * whatever TimeZone the DB server runs in. (TIMESTAMPTZ columns can use
+ * jakartaMidnight() directly.)
  */
 export function whereJakartaDate(
   qb: SelectQueryBuilder<ObjectLiteral>,
