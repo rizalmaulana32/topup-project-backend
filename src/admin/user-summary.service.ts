@@ -3,7 +3,7 @@ import { DataSource } from 'typeorm';
 import { AffiliatesService } from '../affiliates/affiliates.service';
 import { jakartaMidnight, toDateRange } from '../common/utils/list-query.util';
 
-export type UserSummaryPeriod = 'today' | 'week' | 'custom';
+export type UserSummaryPeriod = 'today' | 'week' | 'custom' | 'all';
 
 const DAY_MS = 86_400_000;
 /** YYYY-MM-DD of `at` in Asia/Jakarta (fixed UTC+7, no DST). */
@@ -13,14 +13,15 @@ const jakartaDate = (at: number) =>
 /**
  * The WIB window a summary covers. today = 00:00 WIB today to now; week =
  * Monday 00:00 WIB of this week to now; custom = date_from 00:00 to the end
- * of date_to (inclusive days, toDateRange rules). `to` is exclusive.
+ * of date_to (inclusive days, toDateRange rules); all = everything up to now
+ * (dateFrom null). `to` is exclusive.
  */
 export function userSummaryRange(
   period: UserSummaryPeriod,
   now: Date,
   dateFrom?: string,
   dateTo?: string,
-): { dateFrom: string; dateTo: string; from: Date; to: Date } {
+): { dateFrom: string | null; dateTo: string; from: Date; to: Date } {
   if (period === 'custom') {
     if (!dateFrom || !dateTo) {
       throw new BadRequestException(
@@ -40,6 +41,9 @@ export function userSummaryRange(
     );
   }
   const today = jakartaDate(now.getTime());
+  if (period === 'all') {
+    return { dateFrom: null, dateTo: today, from: new Date(0), to: now };
+  }
   // getUTCDay of the date itself: 0 = Sunday ... 6 = Saturday.
   const daysSinceMonday =
     period === 'week' ? (new Date(today).getUTCDay() + 6) % 7 : 0;

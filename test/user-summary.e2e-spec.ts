@@ -34,6 +34,8 @@ describe('Admin user summary (e2e)', () => {
   const todayAt = () => new Date((todayStart + Date.now()) / 2);
   const yesterdayNoon = new Date(todayStart - 12 * 3_600_000);
   const tenDaysAgoNoon = new Date(todayStart - 10 * DAY + 12 * 3_600_000);
+  // Beyond custom's 366-day limit: only period=all reaches it.
+  const longAgoNoon = new Date(todayStart - 500 * DAY + 12 * 3_600_000);
 
   async function send(
     source: string,
@@ -89,7 +91,7 @@ describe('Admin user summary (e2e)', () => {
     target_username: string | null;
     customer_name: string | null;
     period: string;
-    date_from: string;
+    date_from: string | null;
     date_to: string;
     coin_total: number;
     send_count: number;
@@ -184,6 +186,9 @@ describe('Admin user summary (e2e)', () => {
       tenDaysAgoNoon,
       'MTU-SUM-3#1',
     );
+    // 500 days ago: an old LinkQu checkout.
+    await transaction('TRX-SUM-5', 10000, 'paid', longAgoNoon);
+    await send('custom-amount', 10070, 'success', longAgoNoon, 'TRX-SUM-5');
     // Another user's send never leaks in.
     await db.query(
       `INSERT INTO coin_sends (target_user_id, coin, status, source, created_at)
@@ -257,6 +262,25 @@ describe('Admin user summary (e2e)', () => {
       },
       paid_amount: 350000,
       paid_count: 3,
+      pending_count: 2,
+    });
+  });
+
+  it('all: everything, including what custom cannot reach', async () => {
+    const s = await summary({ target_user_id: ID, period: 'all' });
+    expect(s).toMatchObject({
+      period: 'all',
+      date_from: null,
+      date_to: today,
+      coin_total: 2887520,
+      send_count: 7,
+      by_source: {
+        order: { count: 4, coin: 362520 },
+        manual_topup: { count: 2, coin: 2500000 },
+        admin_transfer: { count: 1, coin: 25000 },
+      },
+      paid_amount: 360000,
+      paid_count: 4,
       pending_count: 2,
     });
   });

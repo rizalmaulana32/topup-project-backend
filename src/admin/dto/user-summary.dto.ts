@@ -17,7 +17,7 @@ export class UserSummaryDto {
   @Length(1, 64)
   target_user_id: string;
 
-  @IsIn(['today', 'week', 'custom'])
+  @IsIn(['today', 'week', 'custom', 'all'])
   period: UserSummaryPeriod;
 
   /** period=custom only (required there): inclusive start, YYYY-MM-DD, Asia/Jakarta. */

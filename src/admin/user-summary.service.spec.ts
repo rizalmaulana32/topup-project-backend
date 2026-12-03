@@ -91,10 +91,21 @@ describe('userSummaryRange', () => {
     ['custom longer than 366 days', 'custom', '2025-01-01', '2026-01-03'],
     ['today with dates', 'today', '2026-12-01', '2026-12-01'],
     ['week with date_from', 'week', '2026-12-01', undefined],
+    ['all with dates', 'all', '2026-12-01', '2026-12-01'],
   ] as const)('400 for %s', (_, period, from, to) => {
     expect(() => userSummaryRange(period, new Date(), from, to)).toThrow(
       BadRequestException,
     );
+  });
+
+  it('all = from the epoch to now, no date_from', () => {
+    const now = new Date('2026-12-03T09:30:00Z');
+    expect(userSummaryRange('all', now)).toEqual({
+      dateFrom: null,
+      dateTo: '2026-12-03',
+      from: new Date(0),
+      to: now,
+    });
   });
 
   it('custom of exactly 366 days is allowed', () => {
