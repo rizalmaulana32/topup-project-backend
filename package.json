@@ -23,6 +23,7 @@
     "migration:revert": "npm run typeorm -- migration:revert -d src/data-source.ts",
     "seed:super-affiliates": "ts-node scripts/seed-super-affiliates.ts",
     "check:fcm": "ts-node scripts/check-fcm.ts",
+    "seed:user-summary-demo": "ts-node scripts/seed-user-summary-demo.ts",
     "migration:run": "typeorm migration:run -d dist/data-source.js"
   },
   "dependencies": {

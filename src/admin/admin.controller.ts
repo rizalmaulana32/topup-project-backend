@@ -88,6 +88,8 @@ import { CommissionSummaryDto } from './dto/commission-summary.dto';
 import { CreateBonusTierDto } from './dto/create-bonus-tier.dto';
 import { ListAffiliatesDto } from './dto/list-affiliates.dto';
 import { CoinSendDetailService } from './coin-send-detail.service';
+import { UserSummaryDto } from './dto/user-summary.dto';
+import { UserSummaryService } from './user-summary.service';
 import { CoinSendChartDto } from './dto/coin-send-chart.dto';
 import { ListCoinSendsDto } from './dto/list-coin-sends.dto';
 import { ListContactMessagesDto } from './dto/list-contact-messages.dto';
@@ -155,6 +157,7 @@ export class AdminController {
     private readonly coinSendDetailService: CoinSendDetailService,
     private readonly manualPaymentMethods: ManualPaymentMethodsService,
     private readonly usersService: UsersService,
+    private readonly userSummaryService: UserSummaryService,
   ) {}
 
   @Get('me')
@@ -183,6 +186,19 @@ export class AdminController {
     const user = await this.usersService.findByIdOrFail(id);
     if (!user) throw new NotFoundException('User not found');
     return { id: user.id, name: user.name, email: user.email, role: user.role };
+  }
+
+  // Registered before every dynamic route so no ':id' path can claim it.
+  @Get('transactions/user-summary')
+  @ApiOperation({
+    summary:
+      "One Momo ID's summary for the transaction monitor. target_user_id (required, trimmed 1-64), period = today (00:00 WIB to now) | week (Monday 00:00 WIB to now) | custom (date_from + date_to required, YYYY-MM-DD inclusive WIB, max 366 days; sending them with today/week -> 400). coin_total/send_count = successful coin sends (coin_sends status success; rejected/unknown/pending never count), split by_source: order (LinkQu checkout + manual order), manual_topup, admin_transfer, each { count, coin }. paid_amount/paid_count = paid transactions by paid_at (rupiah; manual top-ups have none). pending_count = pending transactions + active/paused manual top-ups created in the range. customer_name = latest manual top-up's name for this ID. date_from/date_to = the WIB days actually used. An ID with no data returns zeros, not 404.",
+  })
+  async userSummary(@Query() query: UserSummaryDto) {
+    return {
+      success: true,
+      data: await this.userSummaryService.summarize(query),
+    };
   }
 
   @Get('affiliates')
