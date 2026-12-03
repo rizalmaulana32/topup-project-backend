@@ -15,6 +15,13 @@ import {
   PaymentStatus,
 } from '../../transactions/entities/transaction.entity';
 
+// An empty query value (?amount_min=) means "not filled in", not 0 or "":
+// a blank filter must not apply (it would also hide manual top-ups).
+const blankToUndefined = ({ value }: { value: unknown }) =>
+  value === '' ? undefined : value;
+const optionalNumber = ({ value }: { value: unknown }) =>
+  value === '' || value === undefined ? undefined : Number(value);
+
 // "sukses"/"success" accepted as aliases for "paid" - the stored status
 // value is "paid" (matches PaymentStatus.PAID), but that's not the term an
 // admin naturally reaches for when asking "show me the successful ones".
@@ -35,6 +42,7 @@ export class ListTransactionsDto {
 
   /** linkqu | manual_qris | manual_transfer | manual_ewallet. */
   @IsOptional()
+  @Transform(blankToUndefined)
   @IsEnum(PaymentMethod)
   payment_method?: PaymentMethod;
 
@@ -77,14 +85,14 @@ export class ListTransactionsDto {
 
   // "Jumlah Min (Rp)" - inclusive lower bound on gross_amount.
   @IsOptional()
-  @Type(() => Number)
+  @Transform(optionalNumber)
   @IsNumber()
   @Min(0)
   amount_min?: number;
 
   // "Jumlah Max (Rp)" - inclusive upper bound on gross_amount.
   @IsOptional()
-  @Type(() => Number)
+  @Transform(optionalNumber)
   @IsNumber()
   @Min(0)
   amount_max?: number;

@@ -807,6 +807,20 @@ describe('Admin (e2e)', () => {
       ).toEqual(['MTU-20261203-0003']);
     });
 
+    it('blank payment_method / amount filters are ignored, manual top-ups stay', async () => {
+      const data = await list({
+        target_user_id: '5454839',
+        payment_method: '',
+        amount_min: '',
+        amount_max: '',
+      });
+      expect(data.items.map((i) => i.id).sort()).toEqual([
+        'MTU-20261203-0001',
+        'MTU-20261203-0002',
+        'TRX-MONITOR-1',
+      ]);
+    });
+
     it('rejects an unknown source or parameter', async () => {
       await request(app.getHttpServer())
         .get('/api/v1/admin/transactions?source=bogus')
