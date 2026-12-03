@@ -4,12 +4,62 @@ import { In, IsNull, Not, Repository } from 'typeorm';
 import { insertWithOrderId } from '../common/utils/id-generator.util';
 import { whereJakartaDate } from '../common/utils/list-query.util';
 import {
+  ManualTopup,
+  ManualTopupStatus,
+} from '../manual-topup/entities/manual-topup.entity';
+import {
   PaymentMethod,
   PaymentStatus,
   ProviderStatus,
   Transaction,
 } from './entities/transaction.entity';
 import { TransactionAlertService } from './transaction-alert.service';
+
+type FindAllParams = {
+  status?: PaymentStatus;
+  transactionId?: string;
+  paymentMethod?: PaymentMethod;
+  dateFrom?: string;
+  dateTo?: string;
+  referralCode?: string;
+  targetUserId?: string;
+  amountMin?: number;
+  amountMax?: number;
+  limit: number;
+  offset: number;
+};
+
+export type TransactionSource = 'transaction' | 'manual_topup';
+
+/** A manual_topups row shaped like a monitor transaction item. */
+export interface ManualTopupMonitorItem {
+  id: string;
+  source: 'manual_topup';
+  targetUserId: string;
+  customerName: string | null;
+  coinAmount: string;
+  amountSent: string;
+  paymentStatus: PaymentStatus;
+  manualTopupStatus: ManualTopupStatus;
+  // A manual top-up has no rupiah amount, payment method or product.
+  grossAmount: null;
+  paymentMethod: null;
+  product: null;
+  linkQuReference: null;
+  referralCode: string | null;
+  createdBy: string;
+  createdAt: Date;
+}
+
+export type MonitorItem =
+  (Transaction & { source: 'transaction' }) | ManualTopupMonitorItem;
+
+const MANUAL_TOPUP_PAYMENT_STATUS: Record<ManualTopupStatus, PaymentStatus> = {
+  [ManualTopupStatus.COMPLETED]: PaymentStatus.PAID,
+  [ManualTopupStatus.ACTIVE]: PaymentStatus.PENDING,
+  [ManualTopupStatus.PAUSED]: PaymentStatus.PENDING,
+  [ManualTopupStatus.CANCELLED]: PaymentStatus.CANCELLED,
+};
 
 interface CreatePendingCustomAmountTransactionParams {
   grossAmount: string;
@@ -88,19 +138,103 @@ export class TransactionsService {
     });
   }
 
-  async findAll(params: {
-    status?: PaymentStatus;
-    transactionId?: string;
-    paymentMethod?: PaymentMethod;
-    dateFrom?: string;
-    dateTo?: string;
-    referralCode?: string;
-    targetUserId?: string;
-    amountMin?: number;
-    amountMax?: number;
-    limit: number;
-    offset: number;
-  }): Promise<{
+  /**
+   * Monitor Transaksi: transactions and manual top-ups (manual_topups) in one
+   * list, newest first. Filters a manual top-up cannot match (payment_method,
+   * amount range, a status it never has) leave the manual top-ups out.
+   */
+  async findAllWithManualTopups(
+    params: FindAllParams & { source?: 'all' | TransactionSource },
+  ): Promise<{ items: MonitorItem[]; total: number }> {
+    const source = params.source ?? 'all';
+    // ponytail: merge di memori, O(offset); ganti ke UNION ALL SQL kalau offset dalam jadi lambat
+    const window = { limit: params.offset + params.limit, offset: 0 };
+    const [trx, mtu] = await Promise.all([
+      source === 'manual_topup'
+        ? { items: [] as Transaction[], total: 0 }
+        : this.findAll({ ...params, ...window }),
+      source === 'transaction'
+        ? { items: [] as ManualTopupMonitorItem[], total: 0 }
+        : this.findManualTopups(params, window.limit),
+    ]);
+    const items = [
+      ...trx.items.map((t): MonitorItem =>
+        Object.assign(t, { source: 'transaction' as const }),
+      ),
+      ...mtu.items,
+    ]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(params.offset, params.offset + params.limit);
+    return { items, total: trx.total + mtu.total };
+  }
+
+  private async findManualTopups(
+    params: FindAllParams,
+    take: number,
+  ): Promise<{ items: ManualTopupMonitorItem[]; total: number }> {
+    const statuses = params.status
+      ? (
+          Object.keys(MANUAL_TOPUP_PAYMENT_STATUS) as ManualTopupStatus[]
+        ).filter((s) => MANUAL_TOPUP_PAYMENT_STATUS[s] === params.status)
+      : undefined;
+    if (
+      params.paymentMethod ||
+      params.amountMin !== undefined ||
+      params.amountMax !== undefined ||
+      statuses?.length === 0
+    ) {
+      return { items: [], total: 0 };
+    }
+
+    const query = this.transactionRepository.manager
+      .getRepository(ManualTopup)
+      .createQueryBuilder('m')
+      .orderBy('m.created_at', 'DESC')
+      .take(take);
+    if (statuses) {
+      query.andWhere('m.status IN (:...statuses)', { statuses });
+    }
+    if (params.transactionId) {
+      query.andWhere('m.id = :transactionId', {
+        transactionId: params.transactionId,
+      });
+    }
+    whereJakartaDate(query, 'm.created_at', params.dateFrom, params.dateTo);
+    if (params.referralCode) {
+      query.andWhere('m.referral_code = :referralCode', {
+        referralCode: params.referralCode,
+      });
+    }
+    if (params.targetUserId) {
+      query.andWhere('m.momo_user_id = :targetUserId', {
+        targetUserId: params.targetUserId,
+      });
+    }
+
+    const [rows, total] = await query.getManyAndCount();
+    return {
+      items: rows.map((m) => ({
+        id: m.id,
+        source: 'manual_topup',
+        targetUserId: m.momoUserId,
+        customerName: m.customerName,
+        coinAmount: m.totalAmount,
+        amountSent: m.amountSent,
+        paymentStatus: MANUAL_TOPUP_PAYMENT_STATUS[m.status],
+        manualTopupStatus: m.status,
+        grossAmount: null,
+        paymentMethod: null,
+        product: null,
+        linkQuReference: null,
+        referralCode: m.referralCode,
+        createdBy: m.createdBy,
+        createdAt: m.createdAt,
+      })),
+      total,
+    };
+  }
+
+  async findAll(params: FindAllParams): Promise<{
     items: Transaction[];
     total: number;
   }> {

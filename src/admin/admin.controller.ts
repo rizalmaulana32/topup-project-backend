@@ -923,7 +923,7 @@ export class AdminController {
   @Get('transactions/export')
   @ApiOperation({
     summary:
-      'Download the successful (paid) transactions as an .xlsx file. Filters: transaction_id, date_from/date_to, referral_code, target_user_id, amount_min/amount_max, payment_method, as in GET /transactions; status is always paid, and limit/offset are ignored (max 10000 rows, newest first). Built in memory per request, nothing is stored on the server.',
+      'Download the successful (paid) transactions as an .xlsx file. Filters: transaction_id, date_from/date_to, referral_code, target_user_id, amount_min/amount_max, payment_method, as in GET /transactions; status is always paid, and limit/offset are ignored (max 10000 rows, newest first). Transactions only: manual top-ups (MTU-...) are never exported and source is ignored. Built in memory per request, nothing is stored on the server.',
   })
   async exportTransactions(
     @Query() query: ListTransactionsDto,
@@ -972,10 +972,11 @@ export class AdminController {
   @Get('transactions')
   @ApiOperation({
     summary:
-      'Monitor transactions. payment_method=linkqu|manual_qris|manual_transfer|manual_ewallet filters by how it was paid; each item carries paymentMethod.',
+      'Monitor transactions: transactions plus manual top-ups (manual_topups, id MTU-...) in one list, newest first. Each item has source = transaction | manual_topup; filter with source=all (default) | transaction | manual_topup. payment_method=linkqu|manual_qris|manual_transfer|manual_ewallet filters by how it was paid; each item carries paymentMethod. A manual_topup item: targetUserId (momo_user_id), targetUsername, customerName, coinAmount (total_amount), amountSent, paymentStatus (completed->paid, active/paused->pending, cancelled->cancelled), manualTopupStatus (raw status), referralCode, createdBy, createdAt; grossAmount, paymentMethod, product and linkQuReference are null (no rupiah amount). payment_method or amount_min/amount_max leave manual top-ups out. /transactions/totals and /transactions/export cover transactions only.',
   })
   async listTransactions(@Query() query: ListTransactionsDto) {
-    const result = await this.transactionsService.findAll({
+    const result = await this.transactionsService.findAllWithManualTopups({
+      source: query.source,
       status: query.status,
       transactionId: query.transaction_id,
       paymentMethod: query.payment_method,

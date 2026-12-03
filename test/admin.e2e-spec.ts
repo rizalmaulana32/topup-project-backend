@@ -718,6 +718,131 @@ describe('Admin (e2e)', () => {
     await transactionRepository.delete(['TRX-ID-FILTER-1', 'TRX-ID-FILTER-2']);
   });
 
+  describe('manual top-ups in the transaction monitor', () => {
+    const auth = () => ({ Authorization: `Bearer ${superadminToken}` });
+    type Item = Record<string, unknown> & { id: string; source: string };
+    const list = async (query: Record<string, string | number>) =>
+      (
+        (
+          await request(app.getHttpServer())
+            .get('/api/v1/admin/transactions')
+            .query(query)
+            .set(auth())
+            .expect(200)
+        ).body as { data: { items: Item[]; total: number } }
+      ).data;
+
+    beforeAll(async () => {
+      await transactionRepository.save(
+        transactionRepository.create({
+          id: 'TRX-MONITOR-1',
+          targetUserId: '5454839',
+          grossAmount: '10000.00',
+          paymentStatus: PaymentStatus.PAID,
+          providerStatus: ProviderStatus.SUCCESS,
+        }),
+      );
+      await transactionRepository.query(
+        `INSERT INTO manual_topups (id, momo_user_id, customer_name, total_amount, amount_per_send, amount_sent, status, referral_code, created_by)
+         VALUES ('MTU-20261203-0001', '5454839', 'Budi', 5000, 5000, 5000, 'completed', NULL, 1),
+                ('MTU-20261203-0002', '5454839', NULL, 9000, 1000, 2000, 'active', NULL, 1),
+                ('MTU-20261203-0003', '7777777', NULL, 3000, 3000, 0, 'cancelled', NULL, 1)`,
+      );
+    });
+
+    afterAll(async () => {
+      await transactionRepository.query(
+        `DELETE FROM manual_topups WHERE id LIKE 'MTU-20261203-%'`,
+      );
+      await transactionRepository.delete(['TRX-MONITOR-1']);
+    });
+
+    it('target_user_id finds the manual top-ups next to the transaction', async () => {
+      const data = await list({ target_user_id: '5454839' });
+      expect(data.items.map((i) => i.id).sort()).toEqual([
+        'MTU-20261203-0001',
+        'MTU-20261203-0002',
+        'TRX-MONITOR-1',
+      ]);
+      expect(data.total).toBe(3);
+      const mtu = data.items.find((i) => i.id === 'MTU-20261203-0001');
+      expect(mtu).toMatchObject({
+        source: 'manual_topup',
+        targetUserId: '5454839',
+        customerName: 'Budi',
+        coinAmount: '5000.00',
+        amountSent: '5000.00',
+        paymentStatus: 'paid',
+        manualTopupStatus: 'completed',
+        grossAmount: null,
+        paymentMethod: null,
+        product: null,
+        linkQuReference: null,
+      });
+      expect(mtu).toHaveProperty('targetUsername');
+    });
+
+    it('transaction_id MTU-... finds exactly that row', async () => {
+      const data = await list({ transaction_id: ' #MTU-20261203-0002 ' });
+      expect(data.items.map((i) => i.id)).toEqual(['MTU-20261203-0002']);
+      expect(data.total).toBe(1);
+      expect(data.items[0].paymentStatus).toBe('pending');
+    });
+
+    it('source, status and payment_method narrow the merged list', async () => {
+      const q = { target_user_id: '5454839' };
+      expect(
+        (await list({ ...q, source: 'transaction' })).items.map((i) => i.id),
+      ).toEqual(['TRX-MONITOR-1']);
+      expect(
+        (await list({ ...q, source: 'manual_topup' })).items.map((i) => i.id),
+      ).not.toContain('TRX-MONITOR-1');
+      expect(
+        (await list({ ...q, payment_method: 'linkqu' })).items.map((i) => i.id),
+      ).toEqual(['TRX-MONITOR-1']);
+      expect(
+        (
+          await list({ target_user_id: '7777777', status: 'cancelled' })
+        ).items.map((i) => i.id),
+      ).toEqual(['MTU-20261203-0003']);
+    });
+
+    it('rejects an unknown source or parameter', async () => {
+      await request(app.getHttpServer())
+        .get('/api/v1/admin/transactions?source=bogus')
+        .set(auth())
+        .expect(400);
+      await request(app.getHttpServer())
+        .get('/api/v1/admin/transactions?unknown_param=1')
+        .set(auth())
+        .expect(400);
+    });
+
+    it('a transaction item keeps every field it had, plus source', async () => {
+      // The row as the old listing query loaded it, serialized like a response.
+      const before = JSON.parse(
+        JSON.stringify(
+          await transactionRepository
+            .createQueryBuilder('t')
+            .leftJoinAndSelect('t.product', 'product')
+            .where('t.id = :id', { id: 'TRX-MONITOR-1' })
+            .getOneOrFail(),
+        ),
+      ) as Record<string, unknown>;
+      const item = (await list({ transaction_id: 'TRX-MONITOR-1' })).items[0];
+      expect(item).toMatchObject(before);
+      expect(Object.keys(item)).toEqual(
+        expect.arrayContaining([
+          ...Object.keys(before),
+          'targetUsername',
+          'source',
+        ]),
+      );
+      expect(item.source).toBe('transaction');
+      expect(item.grossAmount).toBe('10000.00');
+    });
+  });
+
   it('totals paid transactions - gross-only and including the real LinkQu fee (2026-10-10 client request)', async () => {
     await transactionRepository.save([
       transactionRepository.create({

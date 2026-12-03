@@ -2,6 +2,7 @@ import { Transform, Type } from 'class-transformer';
 import {
   IsDateString,
   IsEnum,
+  IsIn,
   IsInt,
   IsNumber,
   IsOptional,
@@ -87,6 +88,11 @@ export class ListTransactionsDto {
   @IsNumber()
   @Min(0)
   amount_max?: number;
+
+  /** all (default) | transaction | manual_topup (manual_topups rows, id MTU-...). */
+  @IsOptional()
+  @IsIn(['all', 'transaction', 'manual_topup'])
+  source?: 'all' | 'transaction' | 'manual_topup';
 
   @IsOptional()
   @Type(() => Number)
