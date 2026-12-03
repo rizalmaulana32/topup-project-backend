@@ -12,6 +12,7 @@ import { TopupModule } from '../topup/topup.module';
 import { TransactionsModule } from '../transactions/transactions.module';
 import { AdminController } from './admin.controller';
 import { CoinSendDetailService } from './coin-send-detail.service';
+import { TopUsersService } from './top-users.service';
 import { UserSummaryService } from './user-summary.service';
 
 @Module({
@@ -29,6 +30,6 @@ import { UserSummaryService } from './user-summary.service';
     BonusTiersModule,
   ],
   controllers: [AdminController],
-  providers: [CoinSendDetailService, UserSummaryService],
+  providers: [CoinSendDetailService, UserSummaryService, TopUsersService],
 })
 export class AdminModule {}

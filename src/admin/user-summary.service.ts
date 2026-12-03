@@ -3,7 +3,7 @@ import { DataSource } from 'typeorm';
 import { AffiliatesService } from '../affiliates/affiliates.service';
 import { jakartaMidnight, toDateRange } from '../common/utils/list-query.util';
 
-export type UserSummaryPeriod = 'today' | 'week' | 'custom' | 'all';
+export type UserSummaryPeriod = 'today' | 'week' | 'month' | 'custom' | 'all';
 
 const DAY_MS = 86_400_000;
 /** YYYY-MM-DD of `at` in Asia/Jakarta (fixed UTC+7, no DST). */
@@ -12,7 +12,8 @@ const jakartaDate = (at: number) =>
 
 /**
  * The WIB window a summary covers. today = 00:00 WIB today to now; week =
- * Monday 00:00 WIB of this week to now; custom = date_from 00:00 to the end
+ * Monday 00:00 WIB of this week to now; month = the 1st of this month
+ * 00:00 WIB to now; custom = date_from 00:00 to the end
  * of date_to (inclusive days, toDateRange rules); all = everything up to now
  * (dateFrom null). `to` is exclusive.
  */
@@ -47,12 +48,47 @@ export function userSummaryRange(
   // getUTCDay of the date itself: 0 = Sunday ... 6 = Saturday.
   const daysSinceMonday =
     period === 'week' ? (new Date(today).getUTCDay() + 6) % 7 : 0;
-  const start = jakartaDate(Date.parse(today) - daysSinceMonday * DAY_MS);
+  const start =
+    period === 'month'
+      ? `${today.slice(0, 8)}01`
+      : jakartaDate(Date.parse(today) - daysSinceMonday * DAY_MS);
   return {
     dateFrom: start,
     dateTo: today,
     from: jakartaMidnight(start),
     to: now,
+  };
+}
+
+/**
+ * Per-source SUM/COUNT columns over successful coin_sends rows, shared by the
+ * user summary and the top-users ranking. MANUAL_COIN_SEND_SOURCES split:
+ * MANUAL_TOPUP and ADMIN_MANUAL_TRANSFER apart; everything else (LinkQu
+ * checkouts and MANUAL_ORDER) is an order.
+ */
+export const COIN_SOURCE_AGGREGATES = `
+  COALESCE(SUM(coin) FILTER (WHERE source NOT IN ('MANUAL_TOPUP', 'ADMIN_MANUAL_TRANSFER')), 0) AS order_coin,
+  COUNT(*) FILTER (WHERE source NOT IN ('MANUAL_TOPUP', 'ADMIN_MANUAL_TRANSFER')) AS order_count,
+  COALESCE(SUM(coin) FILTER (WHERE source = 'MANUAL_TOPUP'), 0) AS manual_topup_coin,
+  COUNT(*) FILTER (WHERE source = 'MANUAL_TOPUP') AS manual_topup_count,
+  COALESCE(SUM(coin) FILTER (WHERE source = 'ADMIN_MANUAL_TRANSFER'), 0) AS admin_transfer_coin,
+  COUNT(*) FILTER (WHERE source = 'ADMIN_MANUAL_TRANSFER') AS admin_transfer_count`;
+
+type SourceRow = Record<
+  `${'order' | 'manual_topup' | 'admin_transfer'}_${'coin' | 'count'}`,
+  string | number
+>;
+
+/** A COIN_SOURCE_AGGREGATES row as by_source { order, manual_topup, admin_transfer } -> { count, coin }. */
+export function toBySource(row: SourceRow) {
+  const pick = (key: 'order' | 'manual_topup' | 'admin_transfer') => ({
+    count: Number(row[`${key}_count`]),
+    coin: Number(row[`${key}_coin`]),
+  });
+  return {
+    order: pick('order'),
+    manual_topup: pick('manual_topup'),
+    admin_transfer: pick('admin_transfer'),
   };
 }
 
@@ -79,17 +115,8 @@ export class UserSummaryService {
     const window = [id, range.from, range.to];
 
     const [[coins], [rest], momoUsers] = await Promise.all([
-      // Successful sends only. MANUAL_COIN_SEND_SOURCES split: MANUAL_TOPUP and
-      // ADMIN_MANUAL_TRANSFER apart; everything else (LinkQu checkouts and
-      // MANUAL_ORDER) is an order.
-      this.dataSource.query<Record<string, string>[]>(
-        `SELECT
-           COALESCE(SUM(coin) FILTER (WHERE source NOT IN ('MANUAL_TOPUP', 'ADMIN_MANUAL_TRANSFER')), 0) AS order_coin,
-           COUNT(*) FILTER (WHERE source NOT IN ('MANUAL_TOPUP', 'ADMIN_MANUAL_TRANSFER')) AS order_count,
-           COALESCE(SUM(coin) FILTER (WHERE source = 'MANUAL_TOPUP'), 0) AS manual_topup_coin,
-           COUNT(*) FILTER (WHERE source = 'MANUAL_TOPUP') AS manual_topup_count,
-           COALESCE(SUM(coin) FILTER (WHERE source = 'ADMIN_MANUAL_TRANSFER'), 0) AS admin_transfer_coin,
-           COUNT(*) FILTER (WHERE source = 'ADMIN_MANUAL_TRANSFER') AS admin_transfer_count
+      this.dataSource.query<SourceRow[]>(
+        `SELECT ${COIN_SOURCE_AGGREGATES}
          FROM coin_sends
          WHERE target_user_id = $1 AND status = 'success'
            AND created_at >= $2 AND created_at < $3`,
@@ -121,17 +148,7 @@ export class UserSummaryService {
       this.affiliatesService.lookupMomoUsers([id]),
     ]);
 
-    const bySource = {
-      order: { count: +coins.order_count, coin: +coins.order_coin },
-      manual_topup: {
-        count: +coins.manual_topup_count,
-        coin: +coins.manual_topup_coin,
-      },
-      admin_transfer: {
-        count: +coins.admin_transfer_count,
-        coin: +coins.admin_transfer_coin,
-      },
-    };
+    const bySource = toBySource(coins);
     const sources = Object.values(bySource);
     return {
       target_user_id: id,

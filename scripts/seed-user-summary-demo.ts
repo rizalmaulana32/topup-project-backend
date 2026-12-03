@@ -11,8 +11,6 @@
  * endpoint should return for today, week and custom.
  */
 import { NestFactory } from '@nestjs/core';
-import * as bcrypt from 'bcrypt';
-import * as dotenv from 'dotenv';
 import { DataSource } from 'typeorm';
 import { userSummaryRange } from '../src/admin/user-summary.service';
 import { AppModule } from '../src/app.module';
@@ -20,28 +18,15 @@ import { BonusTiersService } from '../src/bonus-tiers/bonus-tiers.service';
 import { jakartaMidnight } from '../src/common/utils/list-query.util';
 import { SettingsService } from '../src/settings/settings.service';
 import { calculateCustomAmountPricing } from '../src/topup/custom-amount-pricing.util';
+import {
+  assertLocalDev,
+  DEMO_ADMIN_EMAIL as ADMIN_EMAIL,
+  DEMO_ADMIN_PASSWORD as ADMIN_PASSWORD,
+  ensureDemoAdmin,
+} from './local-demo';
 
 const DEMO_ID = '9990001';
 const EMPTY_ID = '9990002';
-const ADMIN_EMAIL = 'demo.admin@seed.yaytopup.test';
-const ADMIN_PASSWORD = 'password123';
-
-function assertLocalDev() {
-  dotenv.config();
-  const host = process.env.DB_HOST ?? 'localhost';
-  const nodeEnv = process.env.NODE_ENV ?? '';
-  const vendor = process.env.PROVIDER_TOP_UP_VENDOR ?? 'mock';
-  if (
-    !['localhost', '127.0.0.1'].includes(host) ||
-    nodeEnv === 'production' ||
-    vendor !== 'mock'
-  ) {
-    throw new Error(
-      `Refusing to seed: DB_HOST=${host}, NODE_ENV=${nodeEnv || '(unset)'}, PROVIDER_TOP_UP_VENDOR=${vendor}. ` +
-        'Local development only (DB_HOST localhost/127.0.0.1, NODE_ENV != production, mock provider).',
-    );
-  }
-}
 
 /** What was inserted, to compute the expected summary from. */
 type Fact =
@@ -70,18 +55,7 @@ async function main() {
       settings.customAmountExtraCoinEnabled,
     );
 
-  let [admin] = await db.query<{ id: string }[]>(
-    `SELECT id FROM users WHERE email = $1`,
-    [ADMIN_EMAIL],
-  );
-  if (!admin) {
-    [admin] = await db.query<{ id: string }[]>(
-      `INSERT INTO users (name, email, password_hash, role, status)
-       VALUES ('Demo Admin', $1, $2, 'superadmin', 'active') RETURNING id`,
-      [ADMIN_EMAIL, await bcrypt.hash(ADMIN_PASSWORD, 10)],
-    );
-  }
-  const adminId = String(admin.id);
+  const adminId = await ensureDemoAdmin(db);
 
   const ids = [DEMO_ID, EMPTY_ID];
   await db.transaction(async (m) => {

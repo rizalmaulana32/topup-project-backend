@@ -88,7 +88,8 @@ import { CommissionSummaryDto } from './dto/commission-summary.dto';
 import { CreateBonusTierDto } from './dto/create-bonus-tier.dto';
 import { ListAffiliatesDto } from './dto/list-affiliates.dto';
 import { CoinSendDetailService } from './coin-send-detail.service';
-import { UserSummaryDto } from './dto/user-summary.dto';
+import { TopUsersDto, UserSummaryDto } from './dto/user-summary.dto';
+import { TopUsersService } from './top-users.service';
 import { UserSummaryService } from './user-summary.service';
 import { CoinSendChartDto } from './dto/coin-send-chart.dto';
 import { ListCoinSendsDto } from './dto/list-coin-sends.dto';
@@ -158,6 +159,7 @@ export class AdminController {
     private readonly manualPaymentMethods: ManualPaymentMethodsService,
     private readonly usersService: UsersService,
     private readonly userSummaryService: UserSummaryService,
+    private readonly topUsersService: TopUsersService,
   ) {}
 
   @Get('me')
@@ -192,13 +194,23 @@ export class AdminController {
   @Get('transactions/user-summary')
   @ApiOperation({
     summary:
-      "One Momo ID's summary for the transaction monitor. target_user_id (required, trimmed 1-64), period = today (00:00 WIB to now) | week (Monday 00:00 WIB to now) | custom (date_from + date_to required, YYYY-MM-DD inclusive WIB, max 366 days; sending them with today/week/all -> 400) | all (everything up to now, date_from null). coin_total/send_count = successful coin sends (coin_sends status success; rejected/unknown/pending never count), split by_source: order (LinkQu checkout + manual order), manual_topup, admin_transfer, each { count, coin }. paid_amount/paid_count = paid transactions by paid_at (rupiah; manual top-ups have none). pending_count = pending transactions + active/paused manual top-ups created in the range. customer_name = latest manual top-up's name for this ID. date_from/date_to = the WIB days actually used. An ID with no data returns zeros, not 404.",
+      "One Momo ID's summary for the transaction monitor. target_user_id (required, trimmed 1-64), period = today (00:00 WIB to now) | week (Monday 00:00 WIB to now) | month (the 1st of this month 00:00 WIB to now) | custom (date_from + date_to required, YYYY-MM-DD inclusive WIB, max 366 days; sending them with today/week/month/all -> 400) | all (everything up to now, date_from null). coin_total/send_count = successful coin sends (coin_sends status success; rejected/unknown/pending never count), split by_source: order (LinkQu checkout + manual order), manual_topup, admin_transfer, each { count, coin }. paid_amount/paid_count = paid transactions by paid_at (rupiah; manual top-ups have none). pending_count = pending transactions + active/paused manual top-ups created in the range. customer_name = latest manual top-up's name for this ID. date_from/date_to = the WIB days actually used. An ID with no data returns zeros, not 404.",
   })
   async userSummary(@Query() query: UserSummaryDto) {
     return {
       success: true,
       data: await this.userSummaryService.summarize(query),
     };
+  }
+
+  // Also before every dynamic route.
+  @Get('transactions/top-users')
+  @ApiOperation({
+    summary:
+      'Momo IDs ranked by coins received ("Pengguna Teratas"). period = all (default, everything up to now) | today (00:00 WIB to now) | month (the 1st of this month 00:00 WIB to now) | custom (date_from + date_to required, YYYY-MM-DD inclusive WIB, max 366 days; dates with any other period -> 400); limit 1-100 (default 20), offset >= 0. Basis: successful coin sends (coin_sends status success) in the range, grouped by target_user_id; IDs with none are not listed. Order: coin_total DESC, send_count DESC, target_user_id ASC (stable across pages). total = distinct IDs in the range. Each item: rank (offset + position), target_user_id, target_username (null when the lookup fails), customer_name (latest manual top-up), coin_total, send_count, by_source { order (LinkQu + manual order), manual_topup, admin_transfer } -> { count, coin }, paid_amount/paid_count (paid transactions by paid_at in the range, rupiah), last_sent_at (latest successful send in the range).',
+  })
+  async topUsers(@Query() query: TopUsersDto) {
+    return { success: true, data: await this.topUsersService.rank(query) };
   }
 
   @Get('affiliates')

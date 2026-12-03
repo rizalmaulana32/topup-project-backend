@@ -114,4 +114,59 @@ describe('userSummaryRange', () => {
         .dateFrom,
     ).toBe('2025-12-03');
   });
+
+  describe('month', () => {
+    it('on the 1st: starts at 00:00 WIB that day', () => {
+      const now = at('2026-12-01T05:00:00Z'); // 1 Dec 12:00 WIB
+      expect(userSummaryRange('month', now)).toEqual({
+        dateFrom: '2026-12-01',
+        dateTo: '2026-12-01',
+        from: at('2026-11-30T17:00:00Z'),
+        to: now,
+      });
+    });
+
+    it('at the end of the month: still the 1st of that month', () => {
+      expect(
+        userSummaryRange('month', at('2026-12-31T16:59:59.999Z')),
+      ).toMatchObject({
+        dateFrom: '2026-12-01',
+        dateTo: '2026-12-31',
+        from: at('2026-11-30T17:00:00Z'),
+      });
+    });
+
+    it('the month turns over at 17:00 UTC on the last day', () => {
+      expect(
+        userSummaryRange('month', at('2026-11-30T16:59:59.999Z')),
+      ).toMatchObject({ dateFrom: '2026-11-01', dateTo: '2026-11-30' });
+      expect(userSummaryRange('month', at('2026-11-30T17:00:00Z'))).toEqual({
+        dateFrom: '2026-12-01',
+        dateTo: '2026-12-01',
+        from: at('2026-11-30T17:00:00Z'),
+        to: at('2026-11-30T17:00:00Z'),
+      });
+    });
+
+    it('December -> January rolls the year', () => {
+      expect(userSummaryRange('month', at('2026-12-31T17:00:00Z'))).toEqual({
+        dateFrom: '2027-01-01',
+        dateTo: '2027-01-01',
+        from: at('2026-12-31T17:00:00Z'),
+        to: at('2026-12-31T17:00:00Z'),
+      });
+      expect(
+        userSummaryRange('month', at('2027-01-15T05:00:00Z')),
+      ).toMatchObject({
+        dateFrom: '2027-01-01',
+        from: at('2026-12-31T17:00:00Z'),
+      });
+    });
+
+    it('400 when dates are sent with month', () => {
+      expect(() =>
+        userSummaryRange('month', new Date(), '2026-12-01', '2026-12-03'),
+      ).toThrow(BadRequestException);
+    });
+  });
 });

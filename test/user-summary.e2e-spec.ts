@@ -285,6 +285,26 @@ describe('Admin user summary (e2e)', () => {
     });
   });
 
+  it('month: from the 1st of this month (WIB)', async () => {
+    const s = await summary({ target_user_id: ID, period: 'month' });
+    const day = Number(today.slice(8));
+    const y = day > 1 ? 1 : 0; // yesterday is in this month
+    const t = day > 10 ? 1 : 0; // 10 days ago is in this month
+    expect(s).toMatchObject({
+      date_from: `${today.slice(0, 8)}01`,
+      date_to: today,
+      coin_total: 676050 + y * 201400 + t * 2000000,
+      send_count: 4 + y + t,
+      by_source: {
+        order: { count: 2 + y, coin: 151050 + y * 201400 },
+        manual_topup: { count: 1 + t, coin: 500000 + t * 2000000 },
+        admin_transfer: { count: 1, coin: 25000 },
+      },
+      paid_amount: 150000 + y * 200000,
+      paid_count: 2 + y,
+    });
+  });
+
   it('custom of only the day 10 days ago', async () => {
     const s = await summary({
       target_user_id: ID,
@@ -329,7 +349,7 @@ describe('Admin user summary (e2e)', () => {
       { period: 'today', date_from: today, date_to: today },
     ],
     ['a missing period', {}],
-    ['an unknown period', { period: 'month' }],
+    ['an unknown period', { period: 'year' }],
     [
       'a non-YYYY-MM-DD date',
       { period: 'custom', date_from: `${today}T00:00:00Z`, date_to: today },
