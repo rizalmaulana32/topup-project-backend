@@ -132,6 +132,7 @@ const toSettingsResponse = (settings: PlatformSettings) => ({
   payment_mode: settings.paymentMode,
   cs_whatsapp_number: settings.csWhatsappNumber,
   approval_whatsapp_number: settings.approvalWhatsappNumber,
+  partner_whatsapp_number: settings.partnerWhatsappNumber,
 });
 
 @ApiTags('admin')
@@ -562,7 +563,7 @@ export class AdminController {
   @Get('settings')
   @ApiOperation({
     summary:
-      'View global settings: commission, withdrawal, custom amount, admin payout bank, payment_mode, cs_whatsapp_number and approval_whatsapp_number',
+      'View global settings: commission, withdrawal, custom amount, admin payout bank, payment_mode, cs_whatsapp_number, approval_whatsapp_number and partner_whatsapp_number',
   })
   async getSettings() {
     const settings = await this.settingsService.get();
@@ -575,7 +576,7 @@ export class AdminController {
   @Patch('settings')
   @ApiOperation({
     summary:
-      'Update global commission rate / minimum withdrawal amount / admin payout bank details / payment_mode (linkqu|manual: which checkout the top-up page offers; checkout-custom itself ignores it) / cs_whatsapp_number and approval_whatsapp_number (spaces, - and + removed, leading 0 -> 62, must then be 62 + 8-13 digits, else 400 INVALID_WHATSAPP_NUMBER; cannot be cleared; returned normalized). Only the fields sent change. payment_mode manual without an active manual payment method -> 400 NO_ACTIVE_MANUAL_METHOD.',
+      'Update global commission rate / minimum withdrawal amount / admin payout bank details / payment_mode (linkqu|manual: which checkout the top-up page offers; checkout-custom itself ignores it) / cs_whatsapp_number, approval_whatsapp_number and partner_whatsapp_number (spaces, - and + removed, leading 0 -> 62, must then be 62 + 8-13 digits, else 400 INVALID_WHATSAPP_NUMBER; cannot be cleared; returned normalized). Only the fields sent change. payment_mode manual without an active manual payment method -> 400 NO_ACTIVE_MANUAL_METHOD.',
   })
   async updateSettings(@Body() dto: UpdateSettingsDto) {
     // Validated before anything is written, so a 400 changes nothing.
@@ -589,6 +590,13 @@ export class AdminController {
         : parseWhatsappNumber(
             'approval_whatsapp_number',
             dto.approval_whatsapp_number,
+          );
+    const partnerWhatsappNumber =
+      dto.partner_whatsapp_number === undefined
+        ? undefined
+        : parseWhatsappNumber(
+            'partner_whatsapp_number',
+            dto.partner_whatsapp_number,
           );
     // First, so a 400 NO_ACTIVE_MANUAL_METHOD leaves the other fields alone too.
     if (dto.payment_mode !== undefined) {
@@ -607,6 +615,7 @@ export class AdminController {
       adminAccountHolder: dto.admin_account_holder,
       csWhatsappNumber,
       approvalWhatsappNumber,
+      partnerWhatsappNumber,
     });
     return {
       success: true,

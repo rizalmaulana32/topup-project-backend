@@ -55,6 +55,7 @@ export class SettingsService {
     /** Already normalized (parseWhatsappNumber). */
     csWhatsappNumber?: string;
     approvalWhatsappNumber?: string;
+    partnerWhatsappNumber?: string;
   }): Promise<PlatformSettings> {
     const current = await this.get();
 
@@ -96,6 +97,9 @@ export class SettingsService {
     }
     if (params.approvalWhatsappNumber !== undefined) {
       current.approvalWhatsappNumber = params.approvalWhatsappNumber;
+    }
+    if (params.partnerWhatsappNumber !== undefined) {
+      current.partnerWhatsappNumber = params.partnerWhatsappNumber;
     }
     return this.settingsRepository.save(current);
   }

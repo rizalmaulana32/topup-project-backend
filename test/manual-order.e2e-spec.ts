@@ -4077,23 +4077,30 @@ describe('Manual orders (e2e)', () => {
     const numbers = (data: Record<string, unknown>) => ({
       cs: data.cs_whatsapp_number,
       approval: data.approval_whatsapp_number,
+      partner: data.partner_whatsapp_number,
     });
 
     it('starts at the number the apps hardcoded (migration default)', async () => {
       const [row] = await dataSource.query<
-        { cs_whatsapp_number: string; approval_whatsapp_number: string }[]
+        {
+          cs_whatsapp_number: string;
+          approval_whatsapp_number: string;
+          partner_whatsapp_number: string;
+        }[]
       >(
-        `SELECT cs_whatsapp_number, approval_whatsapp_number FROM platform_settings WHERE id = 1`,
+        `SELECT cs_whatsapp_number, approval_whatsapp_number, partner_whatsapp_number FROM platform_settings WHERE id = 1`,
       );
       expect(row).toEqual({
         cs_whatsapp_number: '6281246273403',
         approval_whatsapp_number: '6281246273403',
+        partner_whatsapp_number: '6281246273403',
       });
       const data = ((await settings(asSuperadmin).expect(200)).body as Body)
         .data;
       expect(numbers(data)).toEqual({
         cs: '6281246273403',
         approval: '6281246273403',
+        partner: '6281246273403',
       });
     });
 
@@ -4106,6 +4113,7 @@ describe('Manual orders (e2e)', () => {
       expect(numbers((res.body as Body).data)).toEqual({
         cs: '6281211112222',
         approval: '6281246273403',
+        partner: '6281246273403',
       });
       expect((res.body as Body).data).toEqual({
         ...before,
@@ -4121,6 +4129,26 @@ describe('Manual orders (e2e)', () => {
       expect(numbers(config)).toEqual({
         cs: '6281211112222',
         approval: '6281333334444',
+        partner: '6281246273403',
+      });
+
+      const beforePartner = (
+        (await settings(asSuperadmin).expect(200)).body as Body
+      ).data;
+      const partner = await patchSettings(asSuperadmin, {
+        partner_whatsapp_number: '0812 5555 6666',
+      }).expect(200);
+      expect((partner.body as Body).data).toEqual({
+        ...beforePartner,
+        partner_whatsapp_number: '6281255556666',
+      });
+      const publicConfig = (
+        (await http().get('/api/v1/topup/config').expect(200)).body as Body
+      ).data;
+      expect(numbers(publicConfig)).toEqual({
+        cs: '6281211112222',
+        approval: '6281333334444',
+        partner: '6281255556666',
       });
     });
 
@@ -4131,6 +4159,9 @@ describe('Manual orders (e2e)', () => {
       ['approval_whatsapp_number', '0812abcd5678'],
       ['approval_whatsapp_number', '62812345678901234'],
       ['approval_whatsapp_number', 6281246273403],
+      ['partner_whatsapp_number', ''],
+      ['partner_whatsapp_number', '0812abcd5678'],
+      ['partner_whatsapp_number', '0812345'],
     ])(
       'rejects %s = %p with 400 INVALID_WHATSAPP_NUMBER, changing nothing',
       async (field, value) => {
@@ -4151,6 +4182,9 @@ describe('Manual orders (e2e)', () => {
       await settings(asAdmin).expect(403);
       await patchSettings(asAdmin, {
         cs_whatsapp_number: '081299998888',
+      }).expect(403);
+      await patchSettings(asAdmin, {
+        partner_whatsapp_number: '081299998888',
       }).expect(403);
       const data = ((await settings(asSuperadmin).expect(200)).body as Body)
         .data;

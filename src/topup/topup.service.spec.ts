@@ -346,6 +346,7 @@ describe('TopupService', () => {
         paymentMode: PaymentMode.LINKQU,
         csWhatsappNumber: '6281111111111',
         approvalWhatsappNumber: '6282222222222',
+        partnerWhatsappNumber: '6283333333333',
       } as any);
 
       await expect(service.getPublicConfig()).resolves.toEqual({
@@ -357,6 +358,7 @@ describe('TopupService', () => {
         manual_order_expiry_minutes: 10,
         cs_whatsapp_number: '6281111111111',
         approval_whatsapp_number: '6282222222222',
+        partner_whatsapp_number: '6283333333333',
       });
       expect(findActiveMethodsMock).not.toHaveBeenCalled();
     });

@@ -180,6 +180,15 @@ export class PlatformSettings {
   })
   approvalWhatsappNumber: string;
 
+  /** Normalized 62... Tombol WhatsApp ajakan jadi mitra di web. */
+  @Column({
+    name: 'partner_whatsapp_number',
+    type: 'varchar',
+    length: 20,
+    default: DEFAULT_WHATSAPP_NUMBER,
+  })
+  partnerWhatsappNumber: string;
+
   /**
    * The admin approving manual orders; null = only superadmins (see
    * approval-holder.ts for who counts). `update: false`: SettingsService.update

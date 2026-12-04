@@ -152,6 +152,7 @@ export class TopupService {
       manual_order_expiry_minutes: MANUAL_ORDER_EXPIRY_MINUTES,
       cs_whatsapp_number: settings.csWhatsappNumber,
       approval_whatsapp_number: settings.approvalWhatsappNumber,
+      partner_whatsapp_number: settings.partnerWhatsappNumber,
     };
   }
 

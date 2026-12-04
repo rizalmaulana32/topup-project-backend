@@ -71,4 +71,8 @@ export class UpdateSettingsDto {
   /** Same rules as cs_whatsapp_number. */
   @IsOptional()
   approval_whatsapp_number?: string;
+
+  /** Same rules as cs_whatsapp_number. */
+  @IsOptional()
+  partner_whatsapp_number?: string;
 }
