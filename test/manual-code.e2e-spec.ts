@@ -144,13 +144,19 @@ describe('Manual code reservations (e2e)', () => {
     let tokenA: string;
     let codeN: number;
 
-    it('hands out the global sequence: A gets N, B gets N + 1', async () => {
+    it('same amount: A gets N, B gets N + 1; another amount still gets N', async () => {
       const a = await reserved({ amount: 100000, target_user_id: '3000001' });
       const b = await reserved({ amount: 100000, target_user_id: '3000002' });
       codeN = a.unique_code as number;
       tokenA = a.reservation_token as string;
       expect(codeN).toBe(1);
       expect(b.unique_code).toBe(next(codeN));
+      // Showing a code does not move the sequence; only an order does.
+      const other = await reserved({
+        amount: 110000,
+        target_user_id: '3000009',
+      });
+      expect(other.unique_code).toBe(codeN);
       expect(a.gross_amount).toBe((100000 + codeN).toFixed(2));
       expect(a.reservation_token).toMatch(/^[A-Za-z0-9_-]{43,}$/);
       const minutes =
@@ -297,30 +303,63 @@ describe('Manual code reservations (e2e)', () => {
   });
 
   describe('checkout', () => {
-    it('picks another code for an expired token and says so', async () => {
-      const d = await reserved({ amount: 41000, target_user_id: '3000101' });
-      await dataSource.query(
-        `UPDATE manual_code_reservations SET expires_at = now() - interval '1 second' WHERE id = $1`,
-        [(await row(d.reservation_token as string)).id],
+    const expire = (token: string) =>
+      dataSource.query<unknown>(
+        `UPDATE manual_code_reservations SET expires_at = now() - interval '1 second' WHERE token_hash = $1`,
+        [createHash('sha256').update(token).digest('hex')],
       );
+
+    it('an expired token whose total another customer took: another code, and says so', async () => {
+      const d = await reserved({ amount: 41000, target_user_id: '3000101' });
+      await expire(d.reservation_token as string);
+      const taker = await reserved({
+        amount: 41000,
+        target_user_id: '3000110',
+      });
+      expect(taker.unique_code).toBe(d.unique_code);
       const order = await ordered({
         amount: 41000,
         target_user_id: '3000101',
         reservation_token: d.reservation_token,
       });
-      expect(order.unique_code).not.toBe(d.unique_code);
       expect(order.unique_code).toBe(next(d.unique_code as number));
       expect(order.unique_code_changed).toBe(true);
     });
 
-    it('picks another code for another amount and says so', async () => {
+    it('an expired token whose code is still next: the same code, not changed', async () => {
+      const d = await reserved({ amount: 41500, target_user_id: '3000111' });
+      await expire(d.reservation_token as string);
+      const order = await ordered({
+        amount: 41500,
+        target_user_id: '3000111',
+        reservation_token: d.reservation_token,
+      });
+      expect(order.unique_code).toBe(d.unique_code);
+      expect(order.unique_code_changed).toBe(false);
+    });
+
+    it('a token of another ID: a code as without a token, changed, reservation not spent', async () => {
+      const f = await reserved({ amount: 42500, target_user_id: '3000112' });
+      const order = await ordered({
+        amount: 42600,
+        target_user_id: '3000113',
+        reservation_token: f.reservation_token,
+      });
+      expect(order.unique_code_changed).toBe(true);
+      // Not spent: it was not this ID's.
+      expect((await row(f.reservation_token as string)).used_at).toBeNull();
+    });
+
+    it('another amount: the code picked as without a token; changed only if it differs', async () => {
       const e = await reserved({ amount: 42000, target_user_id: '3000102' });
       const order = await ordered({
         amount: 43000,
         target_user_id: '3000102',
         reservation_token: e.reservation_token,
       });
-      expect(order.unique_code_changed).toBe(true);
+      // Nothing was ordered meanwhile, so the next code is still e's.
+      expect(order.unique_code).toBe(e.unique_code);
+      expect(order.unique_code_changed).toBe(false);
       // The reservation was spent on this order either way.
       expect((await row(e.reservation_token as string)).transaction_id).toBe(
         order.transaction_id,
@@ -345,16 +384,25 @@ describe('Manual code reservations (e2e)', () => {
       );
     });
 
-    it('keeps the sequence: an order from a reservation does not step it back', async () => {
+    it('only an order moves the sequence, not a shown code', async () => {
       const a = await reserved({ amount: 46000, target_user_id: '3000107' });
-      const b = await reserved({ amount: 46000, target_user_id: '3000108' });
-      await ordered({
+      const b = await reserved({ amount: 47000, target_user_id: '3000108' });
+      const k = a.unique_code as number;
+      expect(b.unique_code).toBe(k);
+      const plain = await ordered({ amount: 48000, target_user_id: '3000109' });
+      expect(plain.unique_code).toBe(k);
+      const fromA = await ordered({
         amount: 46000,
         target_user_id: '3000107',
         reservation_token: a.reservation_token,
       });
-      const c = await ordered({ amount: 47000, target_user_id: '3000109' });
-      expect(c.unique_code).toBe(next(b.unique_code as number));
+      expect(fromA.unique_code).toBe(k);
+      expect(fromA.unique_code_changed).toBe(false);
+      const after = await reserved({
+        amount: 49000,
+        target_user_id: '3000114',
+      });
+      expect(after.unique_code).toBe(next(k));
     });
   });
 
@@ -381,7 +429,14 @@ describe('Manual code reservations (e2e)', () => {
 
       const state = await codeState(dataSource.manager, 95000, own);
       expect(state.taken.sort((x, y) => x - y)).toEqual([3, 7]);
-      expect(state.last).toBe(17);
+      // Reservations never count for last: the newest manual order's code.
+      const [{ unique_code: newest }] = await dataSource.query<
+        { unique_code: number }[]
+      >(
+        `SELECT unique_code FROM transactions WHERE payment_method <> 'linkqu' AND unique_code IS NOT NULL ORDER BY created_at DESC LIMIT 1`,
+      );
+      expect(state.last).toBe(newest);
+      expect(state.last).not.toBe(17);
       const withOwn = await codeState(dataSource.manager, 95000, undefined);
       expect(withOwn.taken.sort((x, y) => x - y)).toEqual([3, 6, 7]);
       await dataSource.query(

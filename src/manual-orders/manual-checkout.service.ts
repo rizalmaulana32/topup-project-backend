@@ -63,6 +63,8 @@ interface ReservationRow {
   id: string;
   amount: string;
   unique_code: number;
+  /** Not used and not expired (LIVE_RESERVATION_SQL). */
+  live: boolean;
 }
 
 /** Codes whose total (amount + code) is in use, and the code the global sequence goes on from. */
@@ -151,11 +153,12 @@ export class ManualCheckoutService {
       let codeChanged = false;
       let reservation: ReservationRow | undefined;
       if (needsUniqueCode(dto.amount)) {
-        reservation = await findReservation(
+        const found = await findReservation(
           manager,
           dto.reservation_token,
           dto.target_user_id,
         );
+        reservation = found?.live ? found : undefined;
         const state = await codeState(manager, dto.amount, reservation?.id);
         // The code shown before checkout, unless the amount changed since.
         const kept =
@@ -165,7 +168,8 @@ export class ManualCheckoutService {
             ? reservation.unique_code
             : null;
         uniqueCode = kept ?? pickCode(state, dto.amount);
-        codeChanged = kept === null;
+        // An expired reservation may still get its code: then nothing changed for the customer.
+        codeChanged = uniqueCode !== found?.unique_code;
       }
 
       const pricing = manualOrderPricing(
@@ -238,11 +242,12 @@ export class ManualCheckoutService {
     }
     return this.dataSource.transaction(async (manager) => {
       await lockCodes(manager);
-      const own = await findReservation(
+      const found = await findReservation(
         manager,
         dto.reservation_token,
         dto.target_user_id,
       );
+      const own = found?.live ? found : undefined;
       if (!own) {
         // One ID, one reservation: an older one is let go.
         await manager.query(
@@ -260,11 +265,9 @@ export class ManualCheckoutService {
       let token = dto.reservation_token ?? '';
       let saved: { expires_at: Date }[];
       if (own) {
-        // A new code takes a new place in the sequence.
         [saved] = await manager.query<[{ expires_at: Date }[], number]>(
           `UPDATE manual_code_reservations
-           SET amount = $2, unique_code = $3, expires_at = clock_timestamp() + ${RESERVATION_TTL},
-               created_at = CASE WHEN unique_code = $3 THEN created_at ELSE clock_timestamp() END
+           SET amount = $2, unique_code = $3, expires_at = clock_timestamp() + ${RESERVATION_TTL}
            WHERE id = $1 RETURNING expires_at`,
           [own.id, dto.amount, code],
         );
@@ -393,7 +396,7 @@ export async function affectedRows(
 const lockCodes = (manager: EntityManager) =>
   manager.query(`SELECT pg_advisory_xact_lock(hashtext('manual-checkout'))`);
 
-/** The caller's live reservation for this Momo ID, if the token is one. */
+/** The reservation of this token for this Momo ID, live or not. */
 async function findReservation(
   manager: EntityManager,
   token: string | undefined,
@@ -401,8 +404,9 @@ async function findReservation(
 ): Promise<ReservationRow | undefined> {
   if (!token) return undefined;
   const [row] = await manager.query<ReservationRow[]>(
-    `SELECT r.id, r.amount, r.unique_code FROM manual_code_reservations r
-     WHERE r.token_hash = $1 AND r.target_user_id = $2 AND ${LIVE_RESERVATION_SQL}`,
+    `SELECT r.id, r.amount, r.unique_code, (${LIVE_RESERVATION_SQL}) AS live
+     FROM manual_code_reservations r
+     WHERE r.token_hash = $1 AND r.target_user_id = $2`,
     [tokenHash(token), targetUserId],
   );
   return row;
@@ -410,8 +414,8 @@ async function findReservation(
 
 /**
  * Taken codes for this amount (live orders and other customers' live
- * reservations) and the newest code handed out by an order or a
- * reservation. ownReservationId is left out of taken. Call under lockCodes.
+ * reservations) and the newest manual order's code. ownReservationId is
+ * left out of taken. Call under lockCodes.
  */
 export async function codeState(
   manager: EntityManager,
@@ -436,24 +440,15 @@ export async function codeState(
      WHERE x.total BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
     [amount, ownReservationId ?? null],
   );
-  // Global sequence: the newest code + 1 (§5.1, 2026-11-27). An order made
-  // from a reservation took its code when the reservation was made, so the
-  // reservation stands for it.
+  // Global sequence: the newest manual order's code + 1 (§5.1, 2026-11-27).
+  // A reservation does not move it: only an order does (2026-12-04).
   const [last] = await manager.query<{ unique_code: number }[]>(
-    `SELECT s.unique_code FROM (
-       (SELECT COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) AS unique_code,
-               t.created_at::timestamptz AS at
-        FROM transactions t
-        WHERE ${MANUAL_SQL}
-          -- An order approved for another amount lost its code, but it still took it.
-          AND COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM manual_code_reservations r WHERE r.transaction_id = t.id)
-        ORDER BY t.created_at DESC LIMIT 1)
-       UNION ALL
-       (SELECT r.unique_code, r.created_at AS at
-        FROM manual_code_reservations r
-        ORDER BY r.created_at DESC LIMIT 1)
-     ) s ORDER BY s.at DESC LIMIT 1`,
+    // An order approved for another amount lost its code, but it still took it.
+    `SELECT COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) AS unique_code
+     FROM transactions t
+     WHERE ${MANUAL_SQL}
+       AND COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) IS NOT NULL
+     ORDER BY t.created_at DESC LIMIT 1`,
   );
   return {
     taken: taken.map((row) => row.code),

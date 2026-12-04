@@ -77,7 +77,7 @@ describe('codeState / pickCode', () => {
     return { manager: { query } as unknown as EntityManager, query };
   };
 
-  it('counts live reservations as taken except the caller own, and as candidates for last', async () => {
+  it('counts live reservations as taken except the caller own, but not for last', async () => {
     const { manager, query } = managerReturning([5, 6], 4);
     const state = await codeState(manager, 100000, 'own-id');
     expect(state).toEqual({ taken: [5, 6], last: 4 });
@@ -87,8 +87,9 @@ describe('codeState / pickCode', () => {
     expect(takenSql).toContain('r.id IS DISTINCT FROM $2');
     expect(takenParams).toEqual([100000, 'own-id']);
     const [lastSql] = query.mock.calls[1];
-    expect(lastSql).toContain('FROM manual_code_reservations r');
-    expect(lastSql).toContain('r.transaction_id = t.id');
+    // Only an order moves the sequence (2026-12-04).
+    expect(lastSql).toContain('FROM transactions t');
+    expect(lastSql).not.toContain('manual_code_reservations');
 
     await codeState(manager, 100000, undefined);
     expect(query.mock.calls[2][1]).toEqual([100000, null]);
