@@ -33,6 +33,8 @@ import {
   effectivePaymentStatus,
   isManualPaymentMethod,
   LIVE_FOR_CODE_SQL,
+  LIVE_RESERVATION_SQL,
+  MANUAL_CODE_RESERVATION_MINUTES,
   MANUAL_SQL,
   manualExpiresAt,
   manualOrderPricing,
@@ -44,8 +46,10 @@ import {
   RUNNING_SQL,
   STALE_SQL,
   TAB_SQL,
+  tokenHash,
 } from '../transactions/manual-order.util';
 import { CheckoutManualDto } from './dto/checkout-manual.dto';
+import { ManualCodeDto } from './dto/manual-code.dto';
 
 interface RunningOrderRow {
   id: string;
@@ -54,6 +58,20 @@ interface RunningOrderRow {
   created_at: Date;
   customer_confirmed_at: Date | null;
 }
+
+interface ReservationRow {
+  id: string;
+  amount: string;
+  unique_code: number;
+}
+
+/** Codes whose total (amount + code) is in use, and the code the global sequence goes on from. */
+export interface CodeState {
+  taken: number[];
+  last: number | null;
+}
+
+const RESERVATION_TTL = `interval '${MANUAL_CODE_RESERVATION_MINUTES} minutes'`;
 
 /** Customer side of manual orders (no login): checkout, confirm, cancel, expiry. */
 @Injectable()
@@ -102,11 +120,9 @@ export class ManualCheckoutService {
     const { token, hash } = newPaymentToken();
     // One lock for all manual checkouts: the running-order check, the code
     // pick and the insert must not interleave (§5.2, §5.3).
-    // ponytail: global lock serializes every manual checkout (5/10 min/IP keeps it small); key it per amount bucket if it ever queues.
-    const order = await this.dataSource.transaction(async (manager) => {
-      await manager.query(
-        `SELECT pg_advisory_xact_lock(hashtext('manual-checkout'))`,
-      );
+    // ponytail: global lock serializes every manual checkout (also taken by manual-code, 20/10 min/IP; checkout 5/10 min/IP); key it per amount bucket if it ever queues.
+    const created = await this.dataSource.transaction(async (manager) => {
+      await lockCodes(manager);
 
       const [running] = await manager.query<RunningOrderRow[]>(
         `SELECT t.id, t.gross_amount, t.payment_method, t.created_at, t.customer_confirmed_at
@@ -131,9 +147,26 @@ export class ManualCheckoutService {
       }
 
       // From Rp 300.000 no code (§5.1, 2026-12-01): gross_amount = amount.
-      const uniqueCode = needsUniqueCode(dto.amount)
-        ? await this.pickCode(manager, dto.amount)
-        : null;
+      let uniqueCode: number | null = null;
+      let codeChanged = false;
+      let reservation: ReservationRow | undefined;
+      if (needsUniqueCode(dto.amount)) {
+        reservation = await findReservation(
+          manager,
+          dto.reservation_token,
+          dto.target_user_id,
+        );
+        const state = await codeState(manager, dto.amount, reservation?.id);
+        // The code shown before checkout, unless the amount changed since.
+        const kept =
+          reservation &&
+          Number(reservation.amount) === dto.amount &&
+          !state.taken.includes(reservation.unique_code)
+            ? reservation.unique_code
+            : null;
+        uniqueCode = kept ?? pickCode(state, dto.amount);
+        codeChanged = kept === null;
+      }
 
       const pricing = manualOrderPricing(
         dto.amount,
@@ -141,7 +174,7 @@ export class ManualCheckoutService {
         marginRate,
         uniqueCode ?? 0,
       );
-      return insertWithOrderId(manager, Transaction, 'TRX', {
+      const order = await insertWithOrderId(manager, Transaction, 'TRX', {
         productId: null,
         targetUserId: dto.target_user_id,
         targetZoneId: dto.target_zone_id ?? null,
@@ -158,7 +191,15 @@ export class ManualCheckoutService {
         // so "newest" above could disagree with the order codes were taken.
         createdAt: () => 'clock_timestamp()',
       });
+      if (reservation) {
+        await manager.query(
+          `UPDATE manual_code_reservations SET used_at = clock_timestamp(), transaction_id = $2 WHERE id = $1`,
+          [reservation.id, order.id],
+        );
+      }
+      return { order, codeChanged };
     });
+    const { order, codeChanged } = created;
 
     // After the commit above, so the alert reads the saved order.
     this.alerts.transactionCreated(order.id);
@@ -174,46 +215,75 @@ export class ManualCheckoutService {
       bonus_coin: order.bonusCoin,
       expires_at: manualExpiresAt(order.createdAt),
       manual_payment: order.manualPaymentSnapshot,
+      // Only for a client that sent a reservation: tell the customer the code is not the one shown.
+      ...(dto.reservation_token !== undefined && {
+        unique_code_changed: codeChanged,
+      }),
     };
   }
 
-  /** Next free code for this amount; 503 when all 100 totals are in use. Call under the checkout lock. */
-  private async pickCode(
-    manager: EntityManager,
-    amount: number,
-  ): Promise<number> {
-    const taken = await manager.query<{ code: number }[]>(
-      // An adjusted order keeps its original total too: a refused send restores it.
-      `SELECT (x.total - $1)::int AS code
-       FROM transactions t
-       CROSS JOIN LATERAL (VALUES
-         (t.gross_amount), ((t.amount_adjustment->>'gross_amount')::numeric)
-       ) x(total)
-       WHERE ${MANUAL_SQL} AND ${LIVE_FOR_CODE_SQL}
-         AND x.total BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
-      [amount],
-    );
-    // Global sequence: the newest manual order's code + 1 (§5.1, 2026-11-27).
-    const [last] = await manager.query<{ unique_code: number }[]>(
-      // An order approved for another amount lost its code, but it still took it.
-      `SELECT COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) AS unique_code
-       FROM transactions t
-       WHERE ${MANUAL_SQL}
-         AND COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) IS NOT NULL
-       ORDER BY t.created_at DESC LIMIT 1`,
-    );
-    const code = pickUniqueCode(
-      taken.map((row) => row.code),
-      last?.unique_code ?? null,
-    );
-    if (code === null) {
-      throw codedError(
-        HttpStatus.SERVICE_UNAVAILABLE,
-        'UNIQUE_CODE_EXHAUSTED',
-        `No unique code left for amount ${amount}; try a slightly different amount`,
-      );
+  /**
+   * Shows the code before checkout and holds it for this Momo ID for 15
+   * minutes from the last call. Same lock and sequence as checkout, so the
+   * code shown is the code the order gets.
+   */
+  async reserveCode(dto: ManualCodeDto) {
+    if (!needsUniqueCode(dto.amount)) {
+      return {
+        unique_code: null,
+        gross_amount: dto.amount.toFixed(2),
+        reservation_token: null,
+        expires_at: null,
+      };
     }
-    return code;
+    return this.dataSource.transaction(async (manager) => {
+      await lockCodes(manager);
+      const own = await findReservation(
+        manager,
+        dto.reservation_token,
+        dto.target_user_id,
+      );
+      if (!own) {
+        // One ID, one reservation: an older one is let go.
+        await manager.query(
+          `DELETE FROM manual_code_reservations WHERE target_user_id = $1 AND used_at IS NULL`,
+          [dto.target_user_id],
+        );
+      }
+      const state = await codeState(manager, dto.amount, own?.id);
+      // The same code while amount + code is free.
+      const code =
+        own && !state.taken.includes(own.unique_code)
+          ? own.unique_code
+          : pickCode(state, dto.amount);
+
+      let token = dto.reservation_token ?? '';
+      let saved: { expires_at: Date }[];
+      if (own) {
+        // A new code takes a new place in the sequence.
+        [saved] = await manager.query<[{ expires_at: Date }[], number]>(
+          `UPDATE manual_code_reservations
+           SET amount = $2, unique_code = $3, expires_at = clock_timestamp() + ${RESERVATION_TTL},
+               created_at = CASE WHEN unique_code = $3 THEN created_at ELSE clock_timestamp() END
+           WHERE id = $1 RETURNING expires_at`,
+          [own.id, dto.amount, code],
+        );
+      } else {
+        const generated = newPaymentToken();
+        token = generated.token;
+        saved = await manager.query<{ expires_at: Date }[]>(
+          `INSERT INTO manual_code_reservations (target_user_id, amount, unique_code, token_hash, expires_at)
+           VALUES ($1, $2, $3, $4, clock_timestamp() + ${RESERVATION_TTL}) RETURNING expires_at`,
+          [dto.target_user_id, dto.amount, code, generated.hash],
+        );
+      }
+      return {
+        unique_code: code,
+        gross_amount: (dto.amount + code).toFixed(2),
+        reservation_token: token,
+        expires_at: saved[0].expires_at,
+      };
+    });
   }
 
   /** "Saya sudah bayar": once per order, on time or late (§5.4). Notifies admin phones. */
@@ -274,6 +344,10 @@ export class ManualCheckoutService {
    */
   @Cron(CronExpression.EVERY_MINUTE)
   async expireStaleOrders(): Promise<number> {
+    // Expired code reservations are already free (LIVE_RESERVATION_SQL); this only tidies.
+    await this.update(
+      `DELETE FROM manual_code_reservations WHERE expires_at < now() - interval '1 day'`,
+    );
     return this.update(
       `UPDATE transactions t SET payment_status = 'expired' WHERE ${MANUAL_SQL} AND ${STALE_SQL}`,
     );
@@ -313,4 +387,89 @@ export async function affectedRows(
 ): Promise<number> {
   const [, count] = await manager.query<[unknown[], number]>(sql, params);
   return count;
+}
+
+/** One lock for every manual checkout and code reservation (§5.2, §5.3). */
+const lockCodes = (manager: EntityManager) =>
+  manager.query(`SELECT pg_advisory_xact_lock(hashtext('manual-checkout'))`);
+
+/** The caller's live reservation for this Momo ID, if the token is one. */
+async function findReservation(
+  manager: EntityManager,
+  token: string | undefined,
+  targetUserId: string,
+): Promise<ReservationRow | undefined> {
+  if (!token) return undefined;
+  const [row] = await manager.query<ReservationRow[]>(
+    `SELECT r.id, r.amount, r.unique_code FROM manual_code_reservations r
+     WHERE r.token_hash = $1 AND r.target_user_id = $2 AND ${LIVE_RESERVATION_SQL}`,
+    [tokenHash(token), targetUserId],
+  );
+  return row;
+}
+
+/**
+ * Taken codes for this amount (live orders and other customers' live
+ * reservations) and the newest code handed out by an order or a
+ * reservation. ownReservationId is left out of taken. Call under lockCodes.
+ */
+export async function codeState(
+  manager: EntityManager,
+  amount: number,
+  ownReservationId: string | undefined,
+): Promise<CodeState> {
+  const taken = await manager.query<{ code: number }[]>(
+    // An adjusted order keeps its original total too: a refused send restores it.
+    `SELECT (x.total - $1)::int AS code
+     FROM (
+       SELECT v.total
+       FROM transactions t
+       CROSS JOIN LATERAL (VALUES
+         (t.gross_amount), ((t.amount_adjustment->>'gross_amount')::numeric)
+       ) v(total)
+       WHERE ${MANUAL_SQL} AND ${LIVE_FOR_CODE_SQL}
+       UNION ALL
+       SELECT r.amount + r.unique_code
+       FROM manual_code_reservations r
+       WHERE ${LIVE_RESERVATION_SQL} AND r.id IS DISTINCT FROM $2::uuid
+     ) x
+     WHERE x.total BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
+    [amount, ownReservationId ?? null],
+  );
+  // Global sequence: the newest code + 1 (§5.1, 2026-11-27). An order made
+  // from a reservation took its code when the reservation was made, so the
+  // reservation stands for it.
+  const [last] = await manager.query<{ unique_code: number }[]>(
+    `SELECT s.unique_code FROM (
+       (SELECT COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) AS unique_code,
+               t.created_at::timestamptz AS at
+        FROM transactions t
+        WHERE ${MANUAL_SQL}
+          -- An order approved for another amount lost its code, but it still took it.
+          AND COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM manual_code_reservations r WHERE r.transaction_id = t.id)
+        ORDER BY t.created_at DESC LIMIT 1)
+       UNION ALL
+       (SELECT r.unique_code, r.created_at AS at
+        FROM manual_code_reservations r
+        ORDER BY r.created_at DESC LIMIT 1)
+     ) s ORDER BY s.at DESC LIMIT 1`,
+  );
+  return {
+    taken: taken.map((row) => row.code),
+    last: last?.unique_code ?? null,
+  };
+}
+
+/** Next free code; 503 when all 100 totals of this amount are in use. */
+export function pickCode(state: CodeState, amount: number): number {
+  const code = pickUniqueCode(state.taken, state.last);
+  if (code === null) {
+    throw codedError(
+      HttpStatus.SERVICE_UNAVAILABLE,
+      'UNIQUE_CODE_EXHAUSTED',
+      `No unique code left for amount ${amount}; try a slightly different amount`,
+    );
+  }
+  return code;
 }

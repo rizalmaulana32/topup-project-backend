@@ -20,6 +20,8 @@ import {
 export const MANUAL_ORDER_EXPIRY_MINUTES = 10;
 /** How long an expired order can still be confirmed (late) or rejected; approving has no limit. */
 export const MANUAL_ORDER_HANDLING_HOURS = 24;
+/** How long a code shown before checkout (POST /topup/manual-code) stays held, from the last call. A constant, not a setting. */
+export const MANUAL_CODE_RESERVATION_MINUTES = 15;
 export const MAX_UNIQUE_CODE = 100;
 /** From this amount (before the code) an order gets no unique code: gross_amount = amount. */
 export const UNIQUE_CODE_BELOW_AMOUNT = 300000;
@@ -167,10 +169,13 @@ export function pickUniqueCode(
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 
+/** The SHA-256 hex stored for a payment or reservation token. */
+export const tokenHash = (token: string) => sha256(token).toString('hex');
+
 /** The secret only the ordering browser keeps; the DB stores its SHA-256 hex. */
 export function newPaymentToken(): { token: string; hash: string } {
   const token = randomBytes(32).toString('base64url');
-  return { token, hash: sha256(token).toString('hex') };
+  return { token, hash: tokenHash(token) };
 }
 
 export function paymentTokenMatches(
@@ -203,6 +208,12 @@ export const APPROVABLE_SQL = `t.payment_status IN ('pending', 'expired')`;
  * they stay approvable: 100 codes per amount would run out otherwise.
  */
 export const LIVE_FOR_CODE_SQL = `(t.payment_status = 'pending' OR (t.payment_status = 'expired' AND t.created_at > now() - ${HANDLING}) OR (t.payment_status = 'paid' AND t.provider_status = 'pending') OR (t.payment_status = 'rejected' AND t.handled_at > now() - ${HANDLING}))`;
+
+/**
+ * A code reservation (alias `r`) still holding its total: not used, not
+ * expired. Past expires_at it is free at once; the purge cron only tidies.
+ */
+export const LIVE_RESERVATION_SQL = `r.used_at IS NULL AND r.expires_at > now()`;
 
 /** Same rule as isHandleable. */
 export const HANDLEABLE_SQL = `((t.payment_status = 'pending' AND t.customer_confirmed_at IS NOT NULL) OR (t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}))`;
