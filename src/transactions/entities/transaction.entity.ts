@@ -219,7 +219,7 @@ export class Transaction {
   })
   paymentMethod: PaymentMethod;
 
-  /** Manual orders only: 1-100 in sequence, added to grossAmount and to coinAmount. */
+  /** Manual orders only: 1-50 in sequence, added to grossAmount and to coinAmount. */
   @Column({ name: 'unique_code', type: 'int', nullable: true })
   uniqueCode: number | null;
 

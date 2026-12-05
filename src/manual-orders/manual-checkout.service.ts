@@ -456,7 +456,7 @@ export async function codeState(
   };
 }
 
-/** Next free code; 503 when all 100 totals of this amount are in use. */
+/** Next free code; 503 when all 50 totals of this amount are in use. */
 export function pickCode(state: CodeState, amount: number): number {
   const code = pickUniqueCode(state.taken, state.last);
   if (code === null) {

@@ -682,14 +682,14 @@ describe('Manual orders (e2e)', () => {
       .send({ manual_payment_method_id: method.qris, ...body });
 
   /**
-   * Fills codes 1..100 of `amount` with live filler orders, except `free`.
+   * Fills codes 1..50 of `amount` with live filler orders, except `free`.
    * An hour old, so the newest real order still decides the next code.
    */
   const fillCodes = (amount: number, free: number[]) =>
     dataSource.query(
       `INSERT INTO transactions (id, target_user_id, gross_amount, payment_status, provider_status, payment_method, unique_code, created_at)
        SELECT 'TRX-FILL-' || $1 || '-' || g, 'filler', $1::int + g, 'pending', 'pending', 'manual_qris', g, now() - interval '1 hour'
-       FROM generate_series(1, 100) g WHERE g <> ALL($2::int[])`,
+       FROM generate_series(1, 50) g WHERE g <> ALL($2::int[])`,
       [amount, free],
     );
   /** The code the newest manual order got. */
@@ -699,7 +699,7 @@ describe('Manual orders (e2e)', () => {
         `SELECT unique_code FROM transactions WHERE payment_method <> 'linkqu' AND unique_code IS NOT NULL ORDER BY created_at DESC LIMIT 1`,
       )
     )[0].unique_code;
-  const next = (code: number) => (code % 100) + 1;
+  const next = (code: number) => (code % 50) + 1;
   const dropFillers = () =>
     dataSource.query(`DELETE FROM transactions WHERE id LIKE 'TRX-FILL-%'`);
 
@@ -723,7 +723,7 @@ describe('Manual orders (e2e)', () => {
       const code = data.unique_code as number;
       expect(Number.isInteger(code)).toBe(true);
       expect(code).toBeGreaterThanOrEqual(1);
-      expect(code).toBeLessThanOrEqual(100);
+      expect(code).toBeLessThanOrEqual(50);
       expect(data).toEqual({
         transaction_id: expect.stringMatching(/^TRX-\d{8}-\d{4}$/) as string,
         payment_token: expect.stringMatching(/^[A-Za-z0-9_-]{43,}$/) as string,
@@ -893,7 +893,7 @@ describe('Manual orders (e2e)', () => {
         .expect(200);
     });
 
-    it('hands out codes in sequence, wrapping 100 -> 1', async () => {
+    it('hands out codes in sequence, wrapping 50 -> 1', async () => {
       const codes: number[] = [];
       const start = await lastCode();
       for (const id of ['2000040', '2000041', '2000042']) {
@@ -910,7 +910,7 @@ describe('Manual orders (e2e)', () => {
       ]);
 
       await dataSource.query(
-        `UPDATE transactions SET unique_code = 100 WHERE target_user_id = '2000042'`,
+        `UPDATE transactions SET unique_code = 50 WHERE target_user_id = '2000042'`,
       );
       const wrapped = await checkout({
         amount: 53500,
@@ -952,13 +952,13 @@ describe('Manual orders (e2e)', () => {
     });
 
     it('lets only one of two concurrent checkouts take the last free total', async () => {
-      await fillCodes(70000, [100]);
+      await fillCodes(70000, [50]);
       // Hold the winning INSERT open for 0.5 s: without the checkout lock the
       // other request reads the same free code meanwhile and takes it too.
       await dataSource.query(`
         CREATE OR REPLACE FUNCTION e2e_slow_insert() RETURNS trigger AS $$
         BEGIN
-          IF NEW.gross_amount = 70100 THEN PERFORM pg_sleep(0.5); END IF;
+          IF NEW.gross_amount = 70050 THEN PERFORM pg_sleep(0.5); END IF;
           RETURN NEW;
         END $$ LANGUAGE plpgsql`);
       await dataSource.query(
@@ -976,14 +976,14 @@ describe('Manual orders (e2e)', () => {
       expect(statuses).toEqual([201, 503]);
       const ok = a.status === 201 ? a : b;
       const full = a.status === 201 ? b : a;
-      expect((ok.body as Body).data.gross_amount).toBe('70100.00');
+      expect((ok.body as Body).data.gross_amount).toBe('70050.00');
       expect((full.body as ErrorBody).code).toBe('UNIQUE_CODE_EXHAUSTED');
     });
 
     it('treats expired and rejected orders younger than 24h as taken, older ones as free', async () => {
       await fillCodes(80000, []);
       await dataSource.query(
-        `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-99'`,
+        `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-49'`,
       );
       await dataSource.query(
         `UPDATE transactions SET payment_status = 'expired', created_at = now() - interval '25 hours' WHERE id = 'TRX-FILL-80000-1'`,
@@ -993,7 +993,7 @@ describe('Manual orders (e2e)', () => {
       );
       // Rejected less than 24 h ago: its total is still its own.
       await dataSource.query(
-        `UPDATE transactions SET payment_status = 'rejected', handled_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-51'`,
+        `UPDATE transactions SET payment_status = 'rejected', handled_at = now() - interval '23 hours' WHERE id = 'TRX-FILL-80000-48'`,
       );
       const codes: number[] = [];
       for (const id of ['2000005', '2000006']) {
@@ -1042,7 +1042,7 @@ describe('Manual orders (e2e)', () => {
       ).data;
       const code = data.unique_code as number;
       expect(code).toBeGreaterThanOrEqual(1);
-      expect(code).toBeLessThanOrEqual(100);
+      expect(code).toBeLessThanOrEqual(50);
       expect(data.gross_amount).toBe((299999 + code).toFixed(2));
       expect(data.coin_amount).toBe((299999 + code).toFixed(2));
     });
@@ -1627,7 +1627,11 @@ describe('Manual orders (e2e)', () => {
     /** A fresh confirmed order (unless confirmed: false). */
     const order = async (opts: { confirmed?: boolean } = {}) => {
       seq += 1;
-      const created = await newOrder(`5000${String(seq).padStart(3, '0')}`);
+      // Two amounts, so the suite's many live orders don't use up the 50 codes of one.
+      const created = await newOrder(
+        `5000${String(seq).padStart(3, '0')}`,
+        50000 + (seq % 2) * 100,
+      );
       if (opts.confirmed !== false) {
         await confirm(created.id, created.token).expect(200);
       }

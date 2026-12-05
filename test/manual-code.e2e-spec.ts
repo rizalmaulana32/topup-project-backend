@@ -93,10 +93,10 @@ describe('Manual code reservations (e2e)', () => {
     dataSource.query(
       `INSERT INTO transactions (id, target_user_id, gross_amount, payment_status, provider_status, payment_method, unique_code, created_at)
        SELECT 'TRX-FILL-' || $1 || '-' || g, 'filler', $1::int + g, 'pending', 'pending', 'manual_qris', g, now() - interval '1 hour'
-       FROM generate_series(1, 100) g WHERE g <> ALL($2::int[])`,
+       FROM generate_series(1, 50) g WHERE g <> ALL($2::int[])`,
       [amount, free],
     );
-  const next = (code: number) => (code % 100) + 1;
+  const next = (code: number) => (code % 50) + 1;
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -518,9 +518,9 @@ describe('Manual code reservations (e2e)', () => {
       expect(new Set(totals).size).toBe(20);
     });
 
-    it('100 held codes of one amount: the next reservation and checkout get 503', async () => {
+    it('50 held codes of one amount: the next reservation and checkout get 503', async () => {
       const results = await Promise.all(
-        Array.from({ length: 100 }, (_, i) =>
+        Array.from({ length: 50 }, (_, i) =>
           reserve({ amount: 62000, target_user_id: `33000${i}` }),
         ),
       );
@@ -528,15 +528,15 @@ describe('Manual code reservations (e2e)', () => {
       const codes = results.map(
         (r) => (r.body as { data: Reserved }).data.unique_code,
       );
-      expect(new Set(codes).size).toBe(100);
-      const full = await reserve({ amount: 62000, target_user_id: '3300100' });
+      expect(new Set(codes).size).toBe(50);
+      const full = await reserve({ amount: 62000, target_user_id: '3300050' });
       expect(full.status).toBe(503);
       expect((full.body as { code: string }).code).toBe(
         'UNIQUE_CODE_EXHAUSTED',
       );
       const order = await checkout({
         amount: 62000,
-        target_user_id: '3300101',
+        target_user_id: '3300051',
       });
       expect(order.status).toBe(503);
     });

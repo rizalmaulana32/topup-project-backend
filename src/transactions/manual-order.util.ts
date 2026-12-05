@@ -22,7 +22,7 @@ export const MANUAL_ORDER_EXPIRY_MINUTES = 10;
 export const MANUAL_ORDER_HANDLING_HOURS = 24;
 /** How long a code shown before checkout (POST /topup/manual-code) stays held, from the last call. A constant, not a setting. */
 export const MANUAL_CODE_RESERVATION_MINUTES = 15;
-export const MAX_UNIQUE_CODE = 100;
+export const MAX_UNIQUE_CODE = 50;
 /** From this amount (before the code) an order gets no unique code: gross_amount = amount. */
 export const UNIQUE_CODE_BELOW_AMOUNT = 300000;
 export const needsUniqueCode = (amount: number) =>
@@ -152,8 +152,8 @@ export function manualOrderPricing(
 }
 
 /**
- * The next code in the global 1..100 cycle after lastCode (the newest manual
- * order's, null if none), skipping takenCodes; null when all 100 are taken.
+ * The next code in the global 1..50 cycle after lastCode (the newest manual
+ * order's, null if none), skipping takenCodes; null when all 50 are taken.
  */
 export function pickUniqueCode(
   takenCodes: Iterable<number>,
@@ -205,7 +205,7 @@ export const APPROVABLE_SQL = `t.payment_status IN ('pending', 'expired')`;
  * approve whose coin send is in flight (paid, provider pending): a refused
  * send restores it to pending/expired/rejected, and its total must still be
  * its own. Expired and rejected orders hold theirs for 24 h only, although
- * they stay approvable: 100 codes per amount would run out otherwise.
+ * they stay approvable: 50 codes per amount would run out otherwise.
  */
 export const LIVE_FOR_CODE_SQL = `(t.payment_status = 'pending' OR (t.payment_status = 'expired' AND t.created_at > now() - ${HANDLING}) OR (t.payment_status = 'paid' AND t.provider_status = 'pending') OR (t.payment_status = 'rejected' AND t.handled_at > now() - ${HANDLING}))`;
 
