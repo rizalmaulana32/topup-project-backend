@@ -43,6 +43,7 @@ describe('ManualCheckoutService admin push', () => {
       { notifyManualOrderConfirmed } as unknown as NotificationsService,
       {} as never,
       {} as never,
+      {} as never,
     );
   });
 

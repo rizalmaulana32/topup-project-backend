@@ -50,6 +50,7 @@ import {
 } from '../transactions/manual-order.util';
 import { CheckoutManualDto } from './dto/checkout-manual.dto';
 import { ManualCodeDto } from './dto/manual-code.dto';
+import { PaymentProofService } from './payment-proof.service';
 
 interface RunningOrderRow {
   id: string;
@@ -88,6 +89,7 @@ export class ManualCheckoutService {
     private readonly notificationsService: NotificationsService,
     private readonly manualPaymentMethods: ManualPaymentMethodsService,
     private readonly alerts: TransactionAlertService,
+    private readonly proofs: PaymentProofService,
   ) {}
 
   async checkout(dto: CheckoutManualDto) {
@@ -152,7 +154,25 @@ export class ManualCheckoutService {
       let uniqueCode: number | null = null;
       let codeChanged = false;
       let reservation: ReservationRow | undefined;
-      if (needsUniqueCode(dto.amount)) {
+      // Below Rp 300.000 the customer may pay without a code; a proof then matches the payment.
+      const waived =
+        needsUniqueCode(dto.amount) && dto.without_unique_code === true;
+      if (waived) {
+        const found = await findReservation(
+          manager,
+          dto.reservation_token,
+          dto.target_user_id,
+        );
+        reservation = found?.live ? found : undefined;
+        const inUse = await totalsInUse(manager, dto.amount, reservation?.id);
+        if (inUse.includes(0)) {
+          throw codedError(
+            HttpStatus.CONFLICT,
+            'TOTAL_IN_USE',
+            'Nominal ini sedang dipakai order lain, ubah sedikit nominal atau pakai kode unik',
+          );
+        }
+      } else if (needsUniqueCode(dto.amount)) {
         const found = await findReservation(
           manager,
           dto.reservation_token,
@@ -188,6 +208,7 @@ export class ManualCheckoutService {
         providerStatus: ProviderStatus.PENDING,
         paymentMethod: PAYMENT_METHOD_OF[method.type],
         uniqueCode,
+        uniqueCodeWaived: waived,
         paymentTokenHash: hash,
         manualPaymentMethodId: method.id,
         manualPaymentSnapshot: manualPaymentSnapshot(method),
@@ -214,6 +235,7 @@ export class ManualCheckoutService {
       payment_method: order.paymentMethod,
       amount: dto.amount.toFixed(2),
       unique_code: order.uniqueCode,
+      unique_code_waived: order.uniqueCodeWaived,
       gross_amount: order.grossAmount,
       coin_amount: order.coinAmount,
       bonus_coin: order.bonusCoin,
@@ -292,6 +314,13 @@ export class ManualCheckoutService {
   /** "Saya sudah bayar": once per order, on time or late (§5.4). Notifies admin phones. */
   async confirmPayment(id: string, token: string) {
     const order = await this.findWithToken(id, token);
+    if (order.uniqueCodeWaived && order.paymentProofUploadedAt === null) {
+      throw codedError(
+        HttpStatus.CONFLICT,
+        'PAYMENT_PROOF_REQUIRED',
+        `Transaction ${id} has no unique code: upload the payment proof first`,
+      );
+    }
     const confirmed = await this.update(
       `UPDATE transactions t SET payment_status = 'pending', customer_confirmed_at = now()
        WHERE t.id = $1 AND ${MANUAL_SQL} AND ${CONFIRMABLE_SQL}`,
@@ -320,6 +349,13 @@ export class ManualCheckoutService {
         methodName: order.manualPaymentSnapshot?.name ?? null,
       });
     }
+    return this.topupService.getTransactionStatus(id);
+  }
+
+  /** Saves or replaces the order's payment proof; returns the status object. */
+  async uploadPaymentProof(id: string, token: string, image: Buffer) {
+    await this.findWithToken(id, token);
+    await this.proofs.save(id, image);
     return this.topupService.getTransactionStatus(id);
   }
 
@@ -422,7 +458,34 @@ export async function codeState(
   amount: number,
   ownReservationId: string | undefined,
 ): Promise<CodeState> {
-  const taken = await manager.query<{ code: number }[]>(
+  const taken = (await totalsInUse(manager, amount, ownReservationId)).filter(
+    (code) => code > 0,
+  );
+  // Global sequence: the newest manual order's code + 1 (§5.1, 2026-11-27).
+  // A reservation does not move it: only an order does (2026-12-04).
+  const [last] = await manager.query<{ unique_code: number }[]>(
+    // An order approved for another amount lost its code, but it still took it.
+    `SELECT COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) AS unique_code
+     FROM transactions t
+     WHERE ${MANUAL_SQL}
+       AND COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) IS NOT NULL
+     ORDER BY t.created_at DESC LIMIT 1`,
+  );
+  return { taken, last: last?.unique_code ?? null };
+}
+
+/**
+ * Which totals amount + 0..50 are in use (live orders, with or without a
+ * code, and other customers' live reservations), as total - amount: 0 means
+ * amount itself is taken (for an order without a code), 1..50 the codes.
+ * ownReservationId is left out. Call under lockCodes.
+ */
+export async function totalsInUse(
+  manager: EntityManager,
+  amount: number,
+  ownReservationId: string | undefined,
+): Promise<number[]> {
+  const rows = await manager.query<{ code: number }[]>(
     // An adjusted order keeps its original total too: a refused send restores it.
     `SELECT (x.total - $1)::int AS code
      FROM (
@@ -437,23 +500,10 @@ export async function codeState(
        FROM manual_code_reservations r
        WHERE ${LIVE_RESERVATION_SQL} AND r.id IS DISTINCT FROM $2::uuid
      ) x
-     WHERE x.total BETWEEN $1 + 1 AND $1 + ${MAX_UNIQUE_CODE}`,
+     WHERE x.total BETWEEN $1 AND $1 + ${MAX_UNIQUE_CODE}`,
     [amount, ownReservationId ?? null],
   );
-  // Global sequence: the newest manual order's code + 1 (§5.1, 2026-11-27).
-  // A reservation does not move it: only an order does (2026-12-04).
-  const [last] = await manager.query<{ unique_code: number }[]>(
-    // An order approved for another amount lost its code, but it still took it.
-    `SELECT COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) AS unique_code
-     FROM transactions t
-     WHERE ${MANUAL_SQL}
-       AND COALESCE(t.unique_code, (t.amount_adjustment->>'unique_code')::int) IS NOT NULL
-     ORDER BY t.created_at DESC LIMIT 1`,
-  );
-  return {
-    taken: taken.map((row) => row.code),
-    last: last?.unique_code ?? null,
-  };
+  return rows.map((row) => row.code);
 }
 
 /** Next free code; 503 when all 50 totals of this amount are in use. */

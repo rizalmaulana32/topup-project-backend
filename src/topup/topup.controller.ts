@@ -117,7 +117,7 @@ export class TopupController {
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   @ApiOperation({
     summary:
-      "Check a transaction's current status (public, polled by the status page; 60/min per client IP). expired_at = invoice deadline; pending flips to expired within ~1 min after it.",
+      "Check a transaction's current status (public, polled by the status page; 60/min per client IP). expired_at = invoice deadline; pending flips to expired within ~1 min after it. Manual orders also carry unique_code_waived (ordered without a unique code) and payment_proof_uploaded (boolean; the image is never public).",
   })
   async getTransactionStatus(@Param('id') id: string) {
     const data = await this.topupService.getTransactionStatus(id);

@@ -247,6 +247,8 @@ describe('TopupService', () => {
         completedAt: null,
         paymentMethod: PaymentMethod.LINKQU,
         uniqueCode: null,
+        uniqueCodeWaived: false,
+        paymentProofUploadedAt: null,
         customerConfirmedAt: null,
         rejectReason: null,
       } as any);
@@ -269,6 +271,8 @@ describe('TopupService', () => {
         payment_method: 'linkqu',
         customer_confirmed_at: null,
         unique_code: null,
+        unique_code_waived: false,
+        payment_proof_uploaded: false,
         reject_reason: null,
       });
     });

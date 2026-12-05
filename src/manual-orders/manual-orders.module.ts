@@ -15,6 +15,7 @@ import { ManualCheckoutController } from './manual-checkout.controller';
 import { ManualCheckoutService } from './manual-checkout.service';
 import { ManualOrdersController } from './manual-orders.controller';
 import { ManualOrdersService } from './manual-orders.service';
+import { PaymentProofService } from './payment-proof.service';
 
 /** Manual (QRIS statis / transfer bank) orders, PRD 2026-11-23. */
 @Module({
@@ -38,6 +39,7 @@ import { ManualOrdersService } from './manual-orders.service';
     ManualCheckoutService,
     ManualOrdersService,
     ApprovalDelegationService,
+    PaymentProofService,
   ],
 })
 export class ManualOrdersModule {}

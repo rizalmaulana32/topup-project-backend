@@ -2,10 +2,12 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   Post,
   Query,
   Req,
+  StreamableFile,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -47,7 +49,7 @@ export class ManualOrdersController {
   @Get()
   @ApiOperation({
     summary:
-      'Manual orders of one tab (awaiting_confirmation oldest confirmation first, others newest first) plus counts for all five tabs. mine=true: only orders the caller handled, counts too.',
+      'Manual orders of one tab (awaiting_confirmation oldest confirmation first, others newest first) plus counts for all five tabs. mine=true: only orders the caller handled, counts too. Items are as in GET :id (unique_code_waived, payment_proof included).',
   })
   async list(
     @Query() query: ListManualOrdersDto,
@@ -63,11 +65,23 @@ export class ManualOrdersController {
   @Get(':id')
   @ApiOperation({
     summary:
-      'One manual order. 404 for a LinkQu transaction or a cancelled order.',
+      'One manual order. 404 for a LinkQu transaction or a cancelled order. unique_code_waived: ordered without a unique code. payment_proof: null (never uploaded) or { uploaded_at, delete_at (next Sunday 23:59 WIB after uploaded_at, when the weekly purge removes it), deleted_at (set once purged), available (image can be fetched from GET :id/payment-proof) }.',
   })
   async findOne(@Param('id') id: string) {
     const data = await this.manualOrdersService.findOne(id);
     return { success: true, data };
+  }
+
+  @Get(':id/payment-proof')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({
+    summary:
+      "The customer's payment proof image (JPEG/PNG/WebP, as uploaded). 404 when none was uploaded, it was purged (every Sunday 23:59 WIB, see payment_proof.delete_at), or the order is LinkQu/cancelled.",
+  })
+  async paymentProof(@Param('id') id: string): Promise<StreamableFile> {
+    const { image, mime } = await this.manualOrdersService.paymentProof(id);
+    return new StreamableFile(image, { type: mime });
   }
 
   @Get(':id/approve-preview')

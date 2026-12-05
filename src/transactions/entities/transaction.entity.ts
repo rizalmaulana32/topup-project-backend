@@ -223,6 +223,29 @@ export class Transaction {
   @Column({ name: 'unique_code', type: 'int', nullable: true })
   uniqueCode: number | null;
 
+  /** The customer chose to pay without a unique code (below Rp 300.000 only); a payment proof is then required to confirm. */
+  @Column({ name: 'unique_code_waived', type: 'boolean', default: false })
+  uniqueCodeWaived: boolean;
+
+  /** Set while the proof file (PAYMENT_PROOF_DIR/<id>.<ext>) exists: file there <=> not null. */
+  @Column({ name: 'payment_proof_mime', type: 'varchar', nullable: true })
+  paymentProofMime: string | null;
+
+  /** Last upload; kept after the weekly purge (then payment_proof_deleted_at is set). */
+  @Column({
+    name: 'payment_proof_uploaded_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  paymentProofUploadedAt: Date | null;
+
+  @Column({
+    name: 'payment_proof_deleted_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  paymentProofDeletedAt: Date | null;
+
   /**
    * SHA-256 (hex) of the manual order's payment_token, which only the
    * customer's browser holds. select: false keeps it out of every listing

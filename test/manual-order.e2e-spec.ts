@@ -730,6 +730,7 @@ describe('Manual orders (e2e)', () => {
         payment_method: 'manual_qris',
         amount: '50000.00',
         unique_code: code,
+        unique_code_waived: false,
         gross_amount: (50000 + code).toFixed(2),
         // No tiers, margin 0, and no 0.7% extra even though it is switched on.
         coin_amount: (50000 + code).toFixed(2),
@@ -1361,6 +1362,8 @@ describe('Manual orders (e2e)', () => {
     'can_reject',
     'can_approve_rejected',
     'amount_adjustment',
+    'unique_code_waived',
+    'payment_proof',
   ].sort();
 
   type ListBody = {

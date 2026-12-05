@@ -1,19 +1,24 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   HttpCode,
   HttpStatus,
   Param,
   Post,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { ClientIpThrottlerGuard } from '../common/client-ip-throttler.guard';
 import { CheckoutManualDto } from './dto/checkout-manual.dto';
 import { ManualCodeDto } from './dto/manual-code.dto';
 import { PaymentTokenDto } from './dto/payment-token.dto';
 import { ManualCheckoutService } from './manual-checkout.service';
+import { PAYMENT_PROOF_MAX_BYTES } from './payment-proof.service';
 
 /** Public (no login) manual-order endpoints; they sit under /topup next to the LinkQu checkout. */
 @ApiTags('topup')
@@ -39,7 +44,7 @@ export class ManualCheckoutController {
   @Throttle({ default: { limit: 5, ttl: 600000 } })
   @ApiOperation({
     summary:
-      'Create a manual payment order with manual_payment_method_id from /topup/config (5 per 10 min per client IP). Pricing is checkout-custom without the 0.7% extra coin; a unique code (1-50, next in one global sequence, skipping codes whose total is in use) is added to the total to pay (gross_amount) and to the coin sent (coin_amount); from Rp 300.000 there is no unique code (unique_code null, gross_amount = amount). manual_payment is the chosen method as of now and stays on the order. Send reservation_token from POST /topup/manual-code to get the code shown there; the response then has unique_code_changed: true when that code could not be used (token expired or unknown, other ID, other amount) and the code picked differs from it. Without reservation_token there is no unique_code_changed. Returns payment_token once - keep it in the browser, it is needed to confirm or cancel. 409 ACTIVE_MANUAL_ORDER when the Momo ID already has a running order, 400 MANUAL_METHOD_DISABLED (payment_mode is linkqu, or the method is missing/inactive/deleted), 503 UNIQUE_CODE_EXHAUSTED (only below Rp 300.000).',
+      'Create a manual payment order with manual_payment_method_id from /topup/config (5 per 10 min per client IP). Pricing is checkout-custom without the 0.7% extra coin; a unique code (1-50, next in one global sequence, skipping codes whose total is in use) is added to the total to pay (gross_amount) and to the coin sent (coin_amount); from Rp 300.000 there is no unique code (unique_code null, gross_amount = amount). manual_payment is the chosen method as of now and stays on the order. Send reservation_token from POST /topup/manual-code to get the code shown there; the response then has unique_code_changed: true when that code could not be used (token expired or unknown, other ID, other amount) and the code picked differs from it. Without reservation_token there is no unique_code_changed. without_unique_code: true (below Rp 300.000 only, ignored from Rp 300.000) orders without a code: unique_code null, gross_amount = amount, no code coin, unique_code_waived: true, a held code of reservation_token is let go, and confirm-payment then needs a payment proof first; 409 TOTAL_IN_USE when amount itself is the total of a live order or a held code ("Nominal ini sedang dipakai order lain, ubah sedikit nominal atau pakai kode unik"). unique_code_waived is in every response. Returns payment_token once - keep it in the browser, it is needed to confirm or cancel. 409 ACTIVE_MANUAL_ORDER when the Momo ID already has a running order, 400 MANUAL_METHOD_DISABLED (payment_mode is linkqu, or the method is missing/inactive/deleted), 503 UNIQUE_CODE_EXHAUSTED (only below Rp 300.000).',
   })
   async checkout(@Body() dto: CheckoutManualDto) {
     const data = await this.manualCheckoutService.checkout(dto);
@@ -51,12 +56,49 @@ export class ManualCheckoutController {
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @ApiOperation({
     summary:
-      '"Saya sudah bayar" for a manual order (10/min per client IP): once, within 10 minutes, or late on an order expired less than 24 h ago. Notifies the phones of whoever approves: active superadmins, or only the approval admin while Off. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 409 ORDER_NOT_CONFIRMABLE (data: payment_status, customer_confirmed_at).',
+      '"Saya sudah bayar" for a manual order (10/min per client IP): once, within 10 minutes, or late on an order expired less than 24 h ago. Notifies the phones of whoever approves: active superadmins, or only the approval admin while Off. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 409 PAYMENT_PROOF_REQUIRED (ordered without a unique code and no proof uploaded yet; other orders: proof optional), 409 ORDER_NOT_CONFIRMABLE (data: payment_status, customer_confirmed_at).',
   })
   async confirmPayment(@Param('id') id: string, @Body() dto: PaymentTokenDto) {
     const data = await this.manualCheckoutService.confirmPayment(
       id,
       dto.payment_token,
+    );
+    return { success: true, data };
+  }
+
+  @Post('transactions/:id/payment-proof')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 5, ttl: 600000 } })
+  @ApiOperation({
+    summary:
+      'Upload or replace the payment proof of a manual order (5 per 10 min per client IP). multipart: `file` (JPEG/PNG/WebP by its bytes, max 1 MB: compress first) and `payment_token`. Accepted while the order is pending or expired (confirmed or not) and less than 24 h old; a new upload replaces the old one. Required before confirm-payment for an order without a unique code. Kept until the next Sunday 23:59 WIB, then deleted. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 400 INVALID_PROOF_IMAGE, 413 over 1 MB, 409 ORDER_NOT_ACCEPTING_PROOF (approved, rejected, cancelled or older than 24 h).',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file', 'payment_token'],
+      properties: {
+        file: { type: 'string', format: 'binary' },
+        payment_token: { type: 'string' },
+      },
+    },
+  })
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: PAYMENT_PROOF_MAX_BYTES } }),
+  )
+  async uploadPaymentProof(
+    @Param('id') id: string,
+    @Body() dto: PaymentTokenDto,
+    @UploadedFile() file?: { buffer: Buffer },
+  ) {
+    if (!file) {
+      throw new BadRequestException('file is required');
+    }
+    const data = await this.manualCheckoutService.uploadPaymentProof(
+      id,
+      dto.payment_token,
+      file.buffer,
     );
     return { success: true, data };
   }

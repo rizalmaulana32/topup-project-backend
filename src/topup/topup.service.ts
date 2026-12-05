@@ -112,6 +112,9 @@ export class TopupService {
       payment_method: transaction.paymentMethod,
       customer_confirmed_at: transaction.customerConfirmedAt,
       unique_code: transaction.uniqueCode,
+      unique_code_waived: transaction.uniqueCodeWaived,
+      // Only whether one was sent: the image itself is for admins.
+      payment_proof_uploaded: transaction.paymentProofUploadedAt !== null,
       // Kept on an order approved after all (audit trail), but then not shown.
       reject_reason:
         transaction.paymentStatus === PaymentStatus.REJECTED

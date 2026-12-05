@@ -28,6 +28,27 @@ export const UNIQUE_CODE_BELOW_AMOUNT = 300000;
 export const needsUniqueCode = (amount: number) =>
   amount < UNIQUE_CODE_BELOW_AMOUNT;
 
+const WIB_OFFSET_MS = 7 * 3_600_000;
+const WEEK_MS = 7 * 86_400_000;
+
+/**
+ * When a payment proof is deleted: the first Sunday 23:59 WIB strictly after
+ * uploadedAt (the weekly purge cron). WIB is a fixed UTC+7, no DST.
+ */
+export function proofDeleteAt(uploadedAt: Date): Date {
+  // The UTC fields of this shifted date are the WIB wall clock.
+  const wib = new Date(uploadedAt.getTime() + WIB_OFFSET_MS);
+  const sunday =
+    Date.UTC(
+      wib.getUTCFullYear(),
+      wib.getUTCMonth(),
+      wib.getUTCDate() + ((7 - wib.getUTCDay()) % 7),
+      23,
+      59,
+    ) - WIB_OFFSET_MS;
+  return new Date(sunday > uploadedAt.getTime() ? sunday : sunday + WEEK_MS);
+}
+
 export type ManualStatus =
   | 'awaiting_confirmation'
   | 'awaiting_payment'
@@ -228,6 +249,9 @@ export const UNHANDLED_STATUS_SQL = `(CASE WHEN t.customer_confirmed_at IS NOT N
 
 /** §5.4: "Saya sudah bayar" - on time, or late on an order expired less than 24 h ago. */
 export const CONFIRMABLE_SQL = `t.customer_confirmed_at IS NULL AND t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}`;
+
+/** A payment proof may be (re)uploaded: not handled or cancelled, confirmed or not, within the 24 h a late confirm has. */
+export const PROOF_UPLOADABLE_SQL = `t.payment_status IN ('pending', 'expired') AND t.created_at > now() - ${HANDLING}`;
 
 /** §6.5: what the expiry cron flips to expired (same rule as effectivePaymentStatus). */
 export const STALE_SQL = `${UNCONFIRMED_PENDING} AND t.created_at <= now() - ${EXPIRY}`;

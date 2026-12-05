@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { calculateCustomAmountPricing } from '../topup/custom-amount-pricing.util';
 import { PaymentMethod, PaymentStatus } from './entities/transaction.entity';
 import {
+  proofDeleteAt,
   effectivePaymentStatus,
   isApprovable,
   isHandleable,
@@ -209,5 +210,47 @@ describe('payment token', () => {
     expect(paymentTokenMatches('', hash)).toBe(false);
     expect(paymentTokenMatches(token, null)).toBe(false);
     expect(paymentTokenMatches(token, 'not-hex')).toBe(false);
+  });
+});
+
+describe('proofDeleteAt', () => {
+  const wib = (local: string) => new Date(`${local}+07:00`);
+  it.each([
+    [
+      'Monday 10:00 WIB -> that week Sunday 23:59',
+      wib('2026-12-07T10:00:00'),
+      wib('2026-12-13T23:59:00'),
+    ],
+    [
+      'Sunday 23:58 -> the same Sunday 23:59',
+      wib('2026-12-13T23:58:00'),
+      wib('2026-12-13T23:59:00'),
+    ],
+    [
+      'Sunday 23:59:30 -> next Sunday',
+      wib('2026-12-13T23:59:30'),
+      wib('2026-12-20T23:59:00'),
+    ],
+    [
+      'exactly Sunday 23:59 -> next Sunday',
+      wib('2026-12-13T23:59:00'),
+      wib('2026-12-20T23:59:00'),
+    ],
+    // Still Sunday in UTC, already Monday 00:30 in WIB.
+    [
+      'UTC Sunday 17:30 = WIB Monday',
+      new Date('2026-12-13T17:30:00Z'),
+      wib('2026-12-20T23:59:00'),
+    ],
+    [
+      'UTC Sunday 16:58 = WIB Sunday 23:58',
+      new Date('2026-12-13T16:58:00Z'),
+      wib('2026-12-13T23:59:00'),
+    ],
+    ['Saturday', wib('2026-12-12T08:00:00'), wib('2026-12-13T23:59:00')],
+  ])('%s', (_name, uploadedAt, expected) => {
+    expect(proofDeleteAt(uploadedAt).toISOString()).toBe(
+      expected.toISOString(),
+    );
   });
 });

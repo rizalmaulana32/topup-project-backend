@@ -40,6 +40,7 @@ import {
   MANUAL_SQL,
   MANUAL_STATUSES,
   manualExpiresAt,
+  proofDeleteAt,
   manualOrderPricing,
   ManualStatus,
   manualStatusOf,
@@ -50,6 +51,7 @@ import { TransactionsService } from '../transactions/transactions.service';
 import { UserRole } from '../users/entities/user.entity';
 import { lockMayApprove } from './approval-holder.guard';
 import { affectedRows } from './manual-checkout.service';
+import { PaymentProofService } from './payment-proof.service';
 
 /** coin_sends.source of an Approve; listed in MANUAL_COIN_SEND_SOURCES. */
 const MANUAL_ORDER_PROVIDER_CODE = 'MANUAL_ORDER';
@@ -110,6 +112,7 @@ export function toManualOrder(
     target_username: targetUsername,
     amount: (Number(t.grossAmount) - (t.uniqueCode ?? 0)).toFixed(2),
     unique_code: t.uniqueCode,
+    unique_code_waived: t.uniqueCodeWaived,
     gross_amount: t.grossAmount,
     coin_amount: t.coinAmount,
     bonus_coin: t.bonusCoin,
@@ -135,6 +138,14 @@ export function toManualOrder(
         }
       : null,
     can_approve_rejected: isRejectionOverridable(t),
+    payment_proof: t.paymentProofUploadedAt
+      ? {
+          uploaded_at: t.paymentProofUploadedAt,
+          delete_at: proofDeleteAt(t.paymentProofUploadedAt),
+          deleted_at: t.paymentProofDeletedAt,
+          available: t.paymentProofMime !== null,
+        }
+      : null,
   };
 }
 
@@ -158,6 +169,7 @@ export class ManualOrdersService {
     private readonly notificationsService: NotificationsService,
     private readonly bonusTiersService: BonusTiersService,
     private readonly settingsService: SettingsService,
+    private readonly proofs: PaymentProofService,
   ) {}
 
   async list(params: {
@@ -221,6 +233,11 @@ export class ManualOrdersService {
       order,
       momoUsers.get(order.targetUserId)?.username ?? null,
     );
+  }
+
+  /** The payment proof image; 404 when the order has none (or it was purged). */
+  async paymentProof(id: string) {
+    return this.proofs.read(await this.findManualOrFail(id));
   }
 
   /** What approve with this received_amount would send. Read-only; a rejected order may be previewed too. */
