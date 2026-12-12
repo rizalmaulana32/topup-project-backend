@@ -339,6 +339,47 @@ export class ManualTopupService {
     return this.profileRepository.findOneByOrFail({ id: adminProfileId });
   }
 
+  /**
+   * Replaces what is left of the limit with coinLimit and starts the used
+   * count again from 0. History and total_coin_sent stay as they are.
+   * ponytail: a send in flight during the reset is not tracked - refused, its
+   * refund lands on the new limit; delivered, it counts as used in the new
+   * period. Off by that send at most (accepted); fixing it would need a
+   * reset period stored on every send.
+   */
+  async resetCoinLimit(
+    adminProfileId: string,
+    coinLimit: number,
+    superadminId: string,
+  ) {
+    const [rows] = await this.dataSource.query<
+      [
+        {
+          profile_id: string;
+          coin_limit: string;
+          total_coin_sent: string;
+          coin_sent_since_reset: string;
+          coin_limit_reset_at: Date;
+        }[],
+        number,
+      ]
+    >(
+      `UPDATE admin_profiles
+          SET coin_limit = $2, coin_sent_at_reset = total_coin_sent, coin_limit_reset_at = now()
+        WHERE id = $1 AND deleted_at IS NULL
+        RETURNING id AS profile_id, coin_limit, total_coin_sent,
+                  total_coin_sent - coin_sent_at_reset AS coin_sent_since_reset, coin_limit_reset_at`,
+      [adminProfileId, coinLimit],
+    );
+    if (!rows.length) {
+      throw new NotFoundException(`Admin profile ${adminProfileId} not found`);
+    }
+    this.logger.log(
+      `Superadmin ${superadminId} reset the coin limit of admin profile ${adminProfileId} to ${coinLimit}`,
+    );
+    return rows[0];
+  }
+
   // ---- Manual top-ups ----
 
   async createManualTopup(params: {

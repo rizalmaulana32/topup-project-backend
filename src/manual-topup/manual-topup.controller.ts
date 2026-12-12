@@ -30,6 +30,7 @@ import { AdjustCoinLimitDto } from './dto/adjust-coin-limit.dto';
 import { CreateAdminDto } from './dto/create-admin.dto';
 import { CreateManualTopupDto } from './dto/create-manual-topup.dto';
 import { ListManualTopupsDto } from './dto/list-manual-topups.dto';
+import { ResetCoinLimitDto } from './dto/reset-coin-limit.dto';
 import { UpdateAdminDto } from './dto/update-admin.dto';
 import { AdminProfile } from './entities/admin-profile.entity';
 import { ManualTopup, ManualTopupStatus } from './entities/manual-topup.entity';
@@ -251,6 +252,28 @@ export class ManualTopupController {
       success: true,
       data: { profile_id: profile.id, coin_limit: profile.coinLimit },
     };
+  }
+
+  @Post('manual-admins/:id/reset-coin-limit')
+  @ApiOperation({
+    summary:
+      "Reset one admin's coin limit: coin_limit (whole number, 0-999999999999) replaces what is left and coin_sent_since_reset starts again from 0. total_coin_sent and the send history do not change. Active schedules go on with the new limit; paused ones stay paused until resumed. 404 for an unknown or deleted admin.",
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'The admin PROFILE ID from GET /admin/manual-admins',
+  })
+  async resetCoinLimit(
+    @Param('id') id: string,
+    @Body() dto: ResetCoinLimitDto,
+    @Req() request: Request & { user: AuthenticatedUser },
+  ) {
+    const data = await this.manualTopupService.resetCoinLimit(
+      id,
+      dto.coin_limit,
+      request.user.id,
+    );
+    return { success: true, data };
   }
 
   @Post('manual-topups')
@@ -485,6 +508,11 @@ export function toAdminResponse(profile: AdminProfile) {
     referral_code: profile.referralCode,
     coin_limit: profile.coinLimit,
     total_coin_sent: profile.totalCoinSent,
+    /** Used since the last limit reset; the same as total_coin_sent if never reset. */
+    coin_sent_since_reset: (
+      Number(profile.totalCoinSent) - Number(profile.coinSentAtReset)
+    ).toFixed(2),
+    coin_limit_reset_at: profile.coinLimitResetAt,
     created_by: profile.createdBy,
     created_at: profile.createdAt,
   };

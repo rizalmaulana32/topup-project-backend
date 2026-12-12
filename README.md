@@ -151,6 +151,7 @@ Everything here needs a superadmin JWT. There's no self-registration for admins 
 | `POST` | `/admin/affiliates/:id/approve` | (also for applications still `pending_approval` from before sign-up closed) Approve an affiliate — activates them and generates their referral code |
 | `POST` | `/admin/affiliates/:id/reject` | Reject an affiliate |
 | `PATCH` | `/admin/affiliates/:id/commission-rate` | Override one affiliate's commission rate. Body: `{ commission_rate }` |
+| `POST` | `/admin/manual-admins/:id/reset-coin-limit` | Reset one admin's coin limit (`:id` = admin profile id). Body: `{ coin_limit }`, required whole number 0–999999999999, else `400`; unknown or deleted admin → `404`. It replaces what is left of `coin_limit` and restarts `coin_sent_since_reset` at 0; `total_coin_sent` (lifetime) and the send history do not change. Returns `{ profile_id, coin_limit, total_coin_sent, coin_sent_since_reset, coin_limit_reset_at }`. To add to or deduct from the limit use `PATCH /admin/manual-admins/:id/coin-limit` `{ amount }`. Active schedules go on with the new limit, paused ones stay paused until resumed |
 | `GET` | `/admin/settings` | View global commission rate + minimum withdrawal amount + admin's own payout bank details |
 | `PATCH` | `/admin/settings` | Update them. Body: `{ global_commission_rate?, minimum_withdrawal_amount?, admin_bank_name?, admin_account_number?, admin_account_holder? }` |
 | `GET` | `/admin/products` | List the full product catalog |
@@ -185,7 +186,7 @@ An admin can create a Partial Berjangka schedule (send `amount_per_send` every `
 
 | Method | Path | What it does |
 |---|---|---|
-| `GET` | `/admin-panel/me` | Own profile, `referral_code`, `coin_limit` (remaining coin that can be sent), `committed_coin` (still to be sent by unfinished schedules — informational, not reserved) and a transfer summary |
+| `GET` | `/admin-panel/me` | Own profile, `referral_code`, `coin_limit` (remaining coin that can be sent), `total_coin_sent` (lifetime), `coin_sent_since_reset` (used since the last limit reset; equals `total_coin_sent` if never reset), `coin_limit_reset_at` (null if never reset; these are also in `GET /admin/manual-admins` and `/:id`), `committed_coin` (still to be sent by unfinished schedules — informational, not reserved) and a transfer summary |
 | `POST` | `/admin-panel/manual-topups` | Send coin to a MomoLive ID. Body: `{ momo_user_id, total_amount, customer_name?, amount_per_send?, interval_seconds? }` (min 5; legacy `interval_minutes` still accepted) — `amount_per_send` + interval together make it a schedule. Rejected with `400` if `total_amount` exceeds the remaining `coin_limit`; a schedule that later finds the limit used up auto-pauses until the limit is topped up |
 | `GET` | `/admin-panel/manual-topups` | Own manual top-ups. `?status=active\|completed\|cancelled\|paused&limit&offset` |
 | `GET` | `/admin-panel/manual-topups/:id/sends` | Per-send history of one own top-up (someone else's → `404`) |

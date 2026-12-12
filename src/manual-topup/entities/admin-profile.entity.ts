@@ -11,11 +11,12 @@ import { User } from '../../users/entities/user.entity';
 
 /**
  * The coin budget attached to a UserRole.ADMIN account (client request via
- * Ricky 2026-11-02: "akan ada batasan limit coin bisa transaksikan"). Not
- * a resettable period allowance - coinLimit is a running balance the
- * superadmin assigns/tops up directly (ManualTopupService.adjustCoinLimit),
- * decremented by each manual send the admin makes. totalCoinSent is a
- * separate lifetime counter for reporting, never decremented.
+ * Ricky 2026-11-02: "akan ada batasan limit coin bisa transaksikan").
+ * coinLimit is the remaining balance: decremented by each send the admin
+ * makes, adjusted by the superadmin (ManualTopupService.adjustCoinLimit) or
+ * replaced by a reset (resetCoinLimit). totalCoinSent is a lifetime counter,
+ * never decremented and not zeroed by a reset; used since the last reset =
+ * totalCoinSent - coinSentAtReset.
  */
 @Entity('admin_profiles')
 export class AdminProfile {
@@ -46,6 +47,23 @@ export class AdminProfile {
     default: 0,
   })
   totalCoinSent: string;
+
+  /** totalCoinSent at the last reset; 0 = never reset. */
+  @Column({
+    name: 'coin_sent_at_reset',
+    type: 'decimal',
+    precision: 14,
+    scale: 2,
+    default: 0,
+  })
+  coinSentAtReset: string;
+
+  @Column({
+    name: 'coin_limit_reset_at',
+    type: 'timestamptz',
+    nullable: true,
+  })
+  coinLimitResetAt: Date | null;
 
   @Column({ name: 'created_by', type: 'bigint' })
   createdBy: string;
