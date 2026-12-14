@@ -1,4 +1,4 @@
-import { filterHistory } from './history-filter.util';
+import { filterHistory, summarizeTransactions } from './history-filter.util';
 
 describe('filterHistory', () => {
   const items = [
@@ -57,5 +57,99 @@ describe('filterHistory', () => {
     const page = run({ status: 'paid', limit: 1, offset: 1 });
     expect(page.items.map((t) => t.id)).toEqual(['M-1#5']);
     expect(page.total).toBe(2);
+  });
+});
+
+describe('summarizeTransactions', () => {
+  const tx = (
+    transaction_id: string,
+    source: string,
+    payment_status: string,
+    gross_amount: string,
+    created_at: string,
+  ) => ({
+    transaction_id,
+    source,
+    payment_status,
+    gross_amount,
+    created_at: new Date(created_at),
+  });
+  const items = [
+    tx('TRX-1', 'gateway', 'paid', '0.10', '2026-11-16T23:30:00+07:00'),
+    tx('TRX-2', 'manual_order', 'paid', '0.20', '2026-11-17T00:30:00+07:00'),
+    tx('M-1#5', 'manual', 'paid', '50.00', '2026-11-17T12:00:00+07:00'),
+    tx('TRX-3', 'gateway', 'pending', '999.00', '2026-11-17T12:00:00+07:00'),
+    tx('TRX-4', 'gateway', 'expired', '999.00', '2026-11-17T12:00:00+07:00'),
+  ];
+  const log = (
+    type: string,
+    amount: string,
+    transaction_id: string | null,
+  ) => ({ type, amount, transaction_id });
+  const logs = [
+    log('credit', '0.01', 'TRX-1'),
+    log('credit', '0.02', 'TRX-2'),
+    log('credit', '5.00', 'M-1#5'),
+    log('credit', '700.00', 'TRX-OLD-CODE'),
+    log('credit', '700.00', null),
+    log('debit', '700.00', 'TRX-1'),
+  ];
+  const run = (filter: Record<string, unknown> = {}, list = items) =>
+    summarizeTransactions(
+      list,
+      logs,
+      { limit: 20, offset: 0, ...filter },
+      (t) => [t.transaction_id],
+    );
+  const all = {
+    transaction_count: 3,
+    gross_amount: '0.30',
+    manual_coin: '50.00',
+    commission: '5.03',
+  };
+
+  it('counts paid transactions only, whatever the status filter or page', () => {
+    expect(run()).toEqual(all);
+    for (const status of ['paid', 'pending', 'expired']) {
+      expect(run({ status })).toEqual(all);
+    }
+    expect(run({ limit: 1, offset: 2 })).toEqual(all);
+  });
+
+  it('splits days at midnight WIB', () => {
+    expect(run({ dateTo: '2026-11-16' })).toEqual({
+      transaction_count: 1,
+      gross_amount: '0.10',
+      manual_coin: '0.00',
+      commission: '0.01',
+    });
+    expect(run({ dateFrom: '2026-11-17' })).toEqual({
+      transaction_count: 2,
+      gross_amount: '0.20',
+      manual_coin: '50.00',
+      commission: '5.02',
+    });
+  });
+
+  it('follows the other filters', () => {
+    expect(run({ source: 'manual' })).toMatchObject({
+      transaction_count: 1,
+      gross_amount: '0.00',
+      commission: '5.00',
+    });
+    expect(run({ search: 'trx-2' }).commission).toBe('0.02');
+    expect(run({ weekday: 1 }).commission).toBe('0.01');
+    expect(run({ amountMin: 0.2, amountMax: 1 }).gross_amount).toBe('0.20');
+  });
+
+  it('is 0.00 when nothing matches', () => {
+    const none = {
+      transaction_count: 0,
+      gross_amount: '0.00',
+      manual_coin: '0.00',
+      commission: '0.00',
+    };
+    expect(run({}, [])).toEqual(none);
+    expect(run({ search: 'nope' })).toEqual(none);
   });
 });

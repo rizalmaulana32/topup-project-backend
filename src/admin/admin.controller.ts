@@ -312,7 +312,7 @@ export class AdminController {
   @Get('affiliates/:id/transactions')
   @ApiOperation({
     summary:
-      "One page of an affiliate's referred transactions (gateway + manual orders + manual sends), same items as referred_transactions in GET /admin/affiliates/:id. Filters: search, status, source, date_from/date_to, weekday, amount_min/amount_max.",
+      "One page of an affiliate's referred transactions (gateway + manual orders + manual sends), same items as referred_transactions in GET /admin/affiliates/:id. Filters: search, status, source, date_from/date_to, weekday, amount_min/amount_max. summary = totals over every matching paid transaction, not just this page and whatever the status filter: { transaction_count, gross_amount (Rupiah, gateway + manual_order), manual_coin (coins, manual), commission (Rupiah really credited for those transactions, without balance adjustments and withdrawal refunds) }. Dates use the transaction created_at, while GET /admin/commission-summary uses the day the commission was credited, so the figures can differ around midnight.",
   })
   @ApiParam({ name: 'id', description: 'The affiliate PROFILE ID' })
   async listAffiliateTransactions(

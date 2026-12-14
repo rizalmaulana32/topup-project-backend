@@ -23,7 +23,7 @@ describe('Manual transfer / coin-send history filters (e2e)', () => {
   let superAffiliateToken: string;
 
   const TRUNCATE =
-    'TRUNCATE TABLE coin_sends, manual_topup_sends, manual_topups, commission_logs, commission_withdrawals, affiliator_profiles, super_affiliate_profiles, admin_profiles, users RESTART IDENTITY CASCADE';
+    'TRUNCATE TABLE coin_sends, manual_topup_sends, manual_topups, transactions, commission_logs, commission_withdrawals, affiliator_profiles, super_affiliate_profiles, admin_profiles, users RESTART IDENTITY CASCADE';
   const http = () => request(app.getHttpServer());
   const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
 
@@ -416,6 +416,236 @@ describe('Manual transfer / coin-send history filters (e2e)', () => {
       await bad(`q=${'a'.repeat(65)}`);
       await bad(`admin_id=${adminId}`);
       await bad('foo=1');
+    });
+  });
+
+  describe('affiliate referred transactions: summary', () => {
+    interface Page {
+      items: { transaction_id: string }[];
+      total: number;
+      limit: number;
+      offset: number;
+      summary: Record<string, unknown>;
+    }
+    const OCTOBER = 'date_from=2026-10-01&date_to=2026-10-31';
+    let profileA: string;
+
+    const page = async (path: string, token: string, query: string) =>
+      (
+        (
+          await http()
+            .get(`/api/v1${path}?${query}`)
+            .set(auth(token))
+            .expect(200)
+        ).body as { data: Page }
+      ).data;
+    const asAffiliate = (query = '') =>
+      page('/affiliate/transactions', affiliateToken, query);
+    const asAdmin = (query = '') =>
+      page(`/admin/affiliates/${profileA}/transactions`, superToken, query);
+
+    /** One paid (or other) transaction at a WIB time, with its commission log. */
+    async function addTransaction(
+      id: string,
+      row: {
+        code: string;
+        profile: string;
+        at: string;
+        gross?: string;
+        commission?: string;
+        status?: string;
+        method?: string;
+      },
+    ) {
+      await db.query(
+        `INSERT INTO transactions (id, target_user_id, referral_code, gross_amount, payment_status, payment_method, created_at)
+         VALUES ($1, 'u777', $2, $3, $4, $5, ($6::timestamptz AT TIME ZONE current_setting('TimeZone')))`,
+        [
+          id,
+          row.code,
+          row.gross ?? '10000.10',
+          row.status ?? 'paid',
+          row.method ?? 'linkqu',
+          row.at,
+        ],
+      );
+      if (row.commission) await addCommission(row.profile, id, row.commission);
+    }
+
+    const addCommission = (profile: string, id: string, amount: string) =>
+      db.query(
+        `INSERT INTO commission_logs (affiliator_id, transaction_id, type, amount, balance_after)
+         VALUES ($1, $2, 'credit', $3, 0)`,
+        [profile, id, amount],
+      );
+
+    beforeAll(async () => {
+      const profiles = await db.query<
+        { id: string; email: string; affiliate_code: string }[]
+      >(
+        `SELECT ap.id::text AS id, u.email, ap.affiliate_code FROM affiliator_profiles ap JOIN users u ON u.id = ap.user_id`,
+      );
+      const a = profiles.find((p) => p.email.startsWith('filters-a'))!;
+      const b = profiles.find((p) => p.email.startsWith('filters-b'))!;
+      profileA = a.id;
+      const own = { code: a.affiliate_code, profile: a.id };
+
+      // 25 gateway orders: more than a page, with cents that floats get wrong.
+      for (let i = 1; i <= 25; i += 1) {
+        await addTransaction(`SUM-G${i}`, {
+          ...own,
+          at: `2026-10-${String(i).padStart(2, '0')}T10:00:00+07:00`,
+          commission: '450.01',
+        });
+      }
+      await addTransaction('SUM-ORDER', {
+        ...own,
+        at: '2026-10-31T23:30:00+07:00',
+        gross: '20037.00',
+        commission: '1000.00',
+        method: 'manual_qris',
+      });
+      await addTransaction('SUM-PENDING', {
+        ...own,
+        at: '2026-10-10T10:00:00+07:00',
+        status: 'pending',
+      });
+      await addTransaction('SUM-EXPIRED', {
+        ...own,
+        at: '2026-10-10T10:00:00+07:00',
+        status: 'expired',
+      });
+      // Outside October in WIB, the second one still 31 October in UTC.
+      await addTransaction('SUM-BEFORE', {
+        ...own,
+        at: '2026-09-30T23:30:00+07:00',
+        commission: '450.01',
+      });
+      await addTransaction('SUM-AFTER', {
+        ...own,
+        at: '2026-11-01T00:30:00+07:00',
+        commission: '450.01',
+      });
+      // Another affiliate, in range.
+      await addTransaction('SUM-OTHER', {
+        code: b.affiliate_code,
+        profile: b.id,
+        at: '2026-10-10T10:00:00+07:00',
+        commission: '450.01',
+      });
+
+      await db.query(
+        `INSERT INTO manual_topups (id, momo_user_id, total_amount, amount_per_send, status, referral_code, created_by)
+         VALUES ('MTU-SUM', 'u777', 300, 300, 'completed', $1, $2)`,
+        [a.affiliate_code, adminId],
+      );
+      const [send] = await db.query<{ id: string }[]>(
+        `INSERT INTO manual_topup_sends (manual_topup_id, amount, status, sent_at)
+         VALUES ('MTU-SUM', 300, 'success', ('2026-10-15T10:00:00+07:00'::timestamptz AT TIME ZONE current_setting('TimeZone')))
+         RETURNING id`,
+      );
+      await addCommission(a.id, `MTU-SUM#${send.id}`, '13.50');
+    });
+
+    const october = {
+      transaction_count: 27,
+      gross_amount: '270039.50', // 25 x 10000.10 + 20037
+      manual_coin: '300.00',
+      commission: '12263.75', // 25 x 450.01 + 1000 + 13.50
+    };
+
+    it('totals the whole range, not the page, and keeps the old fields', async () => {
+      const data = await asAffiliate(`${OCTOBER}&limit=5`);
+      expect(data.items).toHaveLength(5);
+      expect(data).toMatchObject({ total: 29, limit: 5, offset: 0 });
+      expect(data.summary).toEqual(october);
+      expect(
+        (await asAffiliate(`${OCTOBER}&limit=5&offset=25`)).summary,
+      ).toEqual(october);
+    });
+
+    it('is the same for every status filter and on both endpoints', async () => {
+      for (const status of ['', '&status=paid', '&status=pending']) {
+        const own = await asAffiliate(OCTOBER + status);
+        expect(own.summary).toEqual(october);
+        expect(await asAdmin(OCTOBER + status)).toEqual(own);
+      }
+      expect((await asAffiliate(`${OCTOBER}&status=pending`)).total).toBe(1);
+    });
+
+    it('follows source, search and amount filters', async () => {
+      expect((await asAffiliate(`${OCTOBER}&source=manual`)).summary).toEqual({
+        transaction_count: 1,
+        gross_amount: '0.00',
+        manual_coin: '300.00',
+        commission: '13.50',
+      });
+      expect(
+        (await asAffiliate(`${OCTOBER}&source=manual_order`)).summary,
+      ).toEqual({
+        transaction_count: 1,
+        gross_amount: '20037.00',
+        manual_coin: '0.00',
+        commission: '1000.00',
+      });
+      expect((await asAffiliate('search=SUM-BEFORE')).summary).toEqual({
+        transaction_count: 1,
+        gross_amount: '10000.10',
+        manual_coin: '0.00',
+        commission: '450.01',
+      });
+      expect(
+        (await asAffiliate(`${OCTOBER}&amount_min=20000`)).summary
+          .transaction_count,
+      ).toBe(1);
+      expect((await asAffiliate('search=SUM-OTHER')).summary).toEqual({
+        transaction_count: 0,
+        gross_amount: '0.00',
+        manual_coin: '0.00',
+        commission: '0.00',
+      });
+    });
+
+    it('all time equals the sum of the commission logs of its transactions', async () => {
+      const [{ sum }] = await db.query<{ sum: string }[]>(
+        `SELECT sum(amount) FROM commission_logs WHERE affiliator_id = $1 AND type = 'credit' AND transaction_id IS NOT NULL`,
+        [profileA],
+      );
+      expect((await asAffiliate()).summary.commission).toBe(sum);
+    });
+
+    it('a later rate change, balance adjustment or withdrawal refund changes nothing', async () => {
+      const before = (await asAffiliate()).summary;
+      const admin = `/api/v1/admin`;
+      await http()
+        .patch(`${admin}/affiliates/${profileA}/commission-rate`)
+        .set(auth(superToken))
+        .send({ commission_rate: 50 })
+        .expect(200);
+      await http()
+        .patch(`${admin}/affiliates/${profileA}/commission-balance`)
+        .set(auth(superToken))
+        .send({ amount: 1000000 })
+        .expect(200);
+      const withdrawal = await http()
+        .post('/api/v1/affiliate/withdraw')
+        .set(auth(affiliateToken))
+        .send({ amount: 500000 })
+        .expect(201);
+      const { withdrawal_id: id } = (
+        withdrawal.body as { data: { withdrawal_id: string } }
+      ).data;
+      await http()
+        .post(`${admin}/withdrawals/${id}/reject`)
+        .set(auth(superToken))
+        .send({})
+        .expect(201);
+      const [{ n }] = await db.query<{ n: string }[]>(
+        `SELECT count(*) AS n FROM commission_logs WHERE affiliator_id = $1 AND type = 'credit' AND transaction_id IS NULL`,
+        [profileA],
+      );
+      expect(Number(n)).toBe(2); // the adjustment and the refund
+      expect((await asAffiliate()).summary).toEqual(before);
     });
   });
 });

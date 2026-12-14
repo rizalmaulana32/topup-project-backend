@@ -39,7 +39,11 @@ import { TransactionsService } from '../transactions/transactions.service';
 import { User, UserRole, UserStatus } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { CreateAffiliateDto } from './dto/create-affiliate.dto';
-import { filterHistory, type HistoryFilter } from './history-filter.util';
+import {
+  filterHistory,
+  type HistoryFilter,
+  summarizeTransactions,
+} from './history-filter.util';
 import {
   calculateTieredCommissionRate,
   currentPeriodKey,
@@ -277,18 +281,21 @@ export class AffiliatesService {
     return { referred, commissions: commissionHistory.map(historyItem) };
   }
 
-  /** One filtered page of referred_transactions (gateway + manual orders + manual sends). */
+  /** One filtered page of referred_transactions (gateway + manual orders + manual sends), plus totals over the whole filtered range. */
   async listReferredTransactions(
     profile: AffiliatorProfile,
     filter: HistoryFilter,
   ) {
-    const { referred } = await this.getHistory(profile);
-    return filterHistory(
-      referred,
-      filter,
-      (t) => t.gross_amount,
-      (t) => [t.transaction_id, t.target_user_id, t.username],
-    );
+    const { referred, commissions } = await this.getHistory(profile);
+    const searchText = (t: (typeof referred)[number]) => [
+      t.transaction_id,
+      t.target_user_id,
+      t.username,
+    ];
+    return {
+      ...filterHistory(referred, filter, (t) => t.gross_amount, searchText),
+      summary: summarizeTransactions(referred, commissions, filter, searchText),
+    };
   }
 
   /** One filtered page of commission_history (credits, withdrawal debits). */

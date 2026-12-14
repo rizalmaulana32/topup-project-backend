@@ -100,3 +100,67 @@ export function filterHistory<T extends HistoryItem>(
     offset: filter.offset,
   };
 }
+
+interface ReferredItem extends HistoryItem {
+  transaction_id: string;
+  gross_amount: string;
+}
+
+interface CommissionItem {
+  type: string;
+  amount: string;
+  transaction_id: string | null;
+}
+
+/** Adds numeric(14,2) strings in whole cents, so no float fraction is left over. */
+function sumAmounts(amounts: string[]): string {
+  const cents = amounts.reduce(
+    (sum, a) => sum + Math.round(Number(a) * 100),
+    0,
+  );
+  return (cents / 100).toFixed(2);
+}
+
+/**
+ * Totals over every paid transaction matching the filter, whatever its
+ * status, limit and offset. Commission is what was really credited for those
+ * transactions (logs), never recomputed from a rate; balance adjustments and
+ * withdrawal refunds have no transaction_id, so they never count.
+ */
+export function summarizeTransactions<T extends ReferredItem>(
+  items: T[],
+  commissions: CommissionItem[],
+  filter: HistoryFilter,
+  searchText: (item: T) => (string | null | undefined)[],
+) {
+  const { items: paid } = filterHistory(
+    items,
+    { ...filter, status: 'paid', limit: Infinity, offset: 0 },
+    (t) => t.gross_amount,
+    searchText,
+  );
+  const paidIds = new Set(paid.map((t) => t.transaction_id));
+  const grossOf = (manual: boolean) =>
+    sumAmounts(
+      paid
+        .filter((t) => (t.source === 'manual') === manual)
+        .map((t) => t.gross_amount),
+    );
+  return {
+    transaction_count: paid.length,
+    /** Rupiah: gateway + manual_order. */
+    gross_amount: grossOf(false),
+    /** Coins: manual sends. */
+    manual_coin: grossOf(true),
+    commission: sumAmounts(
+      commissions
+        .filter(
+          (c) =>
+            c.type === 'credit' &&
+            c.transaction_id !== null &&
+            paidIds.has(c.transaction_id),
+        )
+        .map((c) => c.amount),
+    ),
+  };
+}
