@@ -9,6 +9,7 @@ import {
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
 import { DataSource, EntityManager, Repository } from 'typeorm';
+import { AffiliatesService } from '../affiliates/affiliates.service';
 import { AffiliatorProfile } from '../affiliates/entities/affiliator-profile.entity';
 import { ManualTopupSendStatus } from '../manual-topup/entities/manual-topup-send.entity';
 import { CommissionLogType } from '../affiliates/entities/commission-log.entity';
@@ -33,6 +34,7 @@ import { SettingsService } from '../settings/settings.service';
 import { PaymentStatus } from '../transactions/entities/transaction.entity';
 import { User, UserRole, UserStatus } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
+import { RegisterAffiliateDto } from './dto/register-affiliate.dto';
 import { SuperAffiliateCommissionLog } from './entities/super-affiliate-commission-log.entity';
 import {
   SuperAffiliateProfile,
@@ -78,6 +80,7 @@ export class SuperAffiliatesService {
     @InjectDataSource()
     private readonly dataSource: DataSource,
     private readonly usersService: UsersService,
+    private readonly affiliatesService: AffiliatesService,
     private readonly settingsService: SettingsService,
     @Inject(PROVIDER_TOP_UP_PORT)
     private readonly provider: ProviderTopUpPort,
@@ -325,7 +328,7 @@ export class SuperAffiliatesService {
     ]);
     return {
       ...toSuperAffiliateItem(profile),
-      downline_count: downline.length,
+      downline_count: countApproved(downline),
       month: currentPeriodKey(),
       month_volume: sum(downline.map((a) => a.month_volume)).toFixed(2),
       affiliates: downline,
@@ -435,12 +438,14 @@ export class SuperAffiliatesService {
     );
   }
 
+  /** Approved affiliates per SA; pending and rejected registrations don't count. */
   private async downlineCounts(): Promise<Map<string, number>> {
     const rows: { id: string; count: string }[] = await this.affiliateRepository
       .createQueryBuilder('a')
       .select('a.super_affiliate_profile_id', 'id')
       .addSelect('COUNT(*)', 'count')
       .where('a.super_affiliate_profile_id IS NOT NULL')
+      .andWhere('a.approved_at IS NOT NULL')
       .groupBy('a.super_affiliate_profile_id')
       .getRawMany();
     return new Map(rows.map((r) => [String(r.id), Number(r.count)]));
@@ -461,6 +466,8 @@ export class SuperAffiliatesService {
       email: a.user?.email ?? null,
       status: a.user?.status ?? null,
       affiliate_code: a.affiliateCode,
+      commission_rate: a.commissionRate,
+      approved_at: a.approvedAt,
       month_volume: volumes.get(String(a.id)) ?? 0,
       joined_at: a.createdAt,
     }));
@@ -487,10 +494,19 @@ export class SuperAffiliatesService {
     const downline = await this.getDownlineItems(profile.id);
     return {
       ...toSuperAffiliateItem(profile),
-      downline_count: downline.length,
+      downline_count: countApproved(downline),
       month: currentPeriodKey(),
       month_volume: sum(downline.map((a) => a.month_volume)).toFixed(2),
     };
+  }
+
+  async registerAffiliate(userId: string, dto: RegisterAffiliateDto) {
+    const profile = await this.findOwnOrFail(userId);
+    return this.affiliatesService.registerUnderSuperAffiliate(
+      dto,
+      profile,
+      dto.commission_rate,
+    );
   }
 
   async getOwnDownline(userId: string) {
@@ -840,6 +856,11 @@ function sum(values: Iterable<number>): number {
   let total = 0;
   for (const v of values) total += v;
   return total;
+}
+
+/** Same rule as downlineCounts(). */
+function countApproved(downline: { approved_at: Date | null }[]): number {
+  return downline.filter((a) => a.approved_at).length;
 }
 
 function toSuperAffiliateItem(p: SuperAffiliateProfile) {

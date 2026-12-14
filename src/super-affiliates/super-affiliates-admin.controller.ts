@@ -66,7 +66,8 @@ export class SuperAffiliatesAdminController {
 
   @Get('super-affiliates')
   @ApiOperation({
-    summary: 'List super affiliates with downline_count and balances',
+    summary:
+      'List super affiliates with downline_count (approved affiliates only) and balances',
   })
   async list() {
     return { success: true, data: await this.service.findAll() };

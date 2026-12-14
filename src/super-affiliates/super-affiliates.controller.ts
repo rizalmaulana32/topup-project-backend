@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { Request } from 'express';
 import { UpdateBankDetailsDto } from '../affiliates/dto/update-bank-details.dto';
 import { WithdrawDto } from '../affiliates/dto/withdraw.dto';
@@ -17,12 +18,14 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { AuthenticatedUser } from '../auth/types/jwt-payload';
+import { ClientIpThrottlerGuard } from '../common/client-ip-throttler.guard';
 import { UserRole } from '../users/entities/user.entity';
 import { ListCommissionsDto } from './dto/list-commissions.dto';
 import {
   ListDownlineDto,
   ListOwnWithdrawalsDto,
 } from './dto/list-downline.dto';
+import { RegisterAffiliateDto } from './dto/register-affiliate.dto';
 import { WITHDRAWAL_STATUS_FILTERS } from '../affiliates/withdrawal.util';
 import { SuperAffiliatesService } from './super-affiliates.service';
 
@@ -39,7 +42,7 @@ export class SuperAffiliatesController {
   @Get('dashboard')
   @ApiOperation({
     summary:
-      'Profile, referral code, balance, commission rule, this month volume, downline_count',
+      'Profile, referral code, balance, commission rule, this month volume, downline_count (approved affiliates only, not pending or rejected registrations)',
   })
   async dashboard(@Req() req: AuthedRequest) {
     return {
@@ -48,10 +51,27 @@ export class SuperAffiliatesController {
     };
   }
 
+  @Post('affiliates')
+  @UseGuards(ClientIpThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @ApiOperation({
+    summary:
+      'Register an affiliate under yourself (10/min per client IP). commission_rate is required: 0-5 percent, at most 2 decimals; only the superadmin can change it afterwards. The account is pending_approval, without an affiliate code, until the superadmin approves it. Returns { affiliator_id, name, email, status, commission_rate, joined_at }. 400 for an invalid or unknown field (referral_code included), 403 when your account is inactive, 409 when the email is already registered; nothing is created on any of them.',
+  })
+  async registerAffiliate(
+    @Body() dto: RegisterAffiliateDto,
+    @Req() req: AuthedRequest,
+  ) {
+    return {
+      success: true,
+      data: await this.service.registerAffiliate(req.user.id, dto),
+    };
+  }
+
   @Get('affiliates')
   @ApiOperation({
     summary:
-      'Downline affiliates with this month volume each. With limit: { items, total, limit, offset } and optional search (name, email, code, affiliator ID); without limit: the old plain array.',
+      'Downline affiliates with this month volume, commission_rate and approved_at each (status inactive with approved_at null = registration rejected). With limit: { items, total, limit, offset } and optional search (name, email, code, affiliator ID); without limit: the old plain array.',
   })
   async affiliates(@Query() query: ListDownlineDto, @Req() req: AuthedRequest) {
     if (query.limit === undefined) {

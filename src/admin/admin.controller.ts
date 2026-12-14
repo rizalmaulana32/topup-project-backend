@@ -281,7 +281,7 @@ export class AdminController {
   @Post('affiliates')
   @ApiOperation({
     summary:
-      'Create an affiliate account, active at once (public sign-up is closed). Same fields as the old sign-up; referral_code is the optional upline (admin or super affiliate, check it with GET /affiliate/check-referral-code). An affiliate code is generated and approved_by/approved_at are this superadmin. Returns the GET /admin/affiliates/:id object. 409 when the email is already registered, 400 for an unknown upline code; either way nothing is created.',
+      'Create an affiliate account, active at once (public sign-up is closed; a super affiliate can also register one with POST /super-affiliate/affiliates, which waits for approval). Same fields as the old sign-up; referral_code is the optional upline (admin or super affiliate, check it with GET /affiliate/check-referral-code). An affiliate code is generated and approved_by/approved_at are this superadmin. Returns the GET /admin/affiliates/:id object. 409 when the email is already registered, 400 for an unknown upline code; either way nothing is created.',
   })
   async createAffiliate(
     @Body() dto: CreateAffiliateDto,

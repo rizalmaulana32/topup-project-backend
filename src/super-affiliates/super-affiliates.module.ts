@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AffiliatesModule } from '../affiliates/affiliates.module';
 import { AffiliatorProfile } from '../affiliates/entities/affiliator-profile.entity';
 import { AuthModule } from '../auth/auth.module';
 import { ProviderModule } from '../provider/provider.module';
@@ -20,6 +21,7 @@ import { SuperAffiliatesService } from './super-affiliates.service';
       SuperAffiliateWithdrawal,
       AffiliatorProfile,
     ]),
+    AffiliatesModule,
     UsersModule,
     AuthModule,
     SettingsModule,

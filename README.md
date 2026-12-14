@@ -135,10 +135,17 @@ Unconfirmed manual orders flip to `expired` after 10 minutes (cron every minute)
 
 | Method | Path | Auth | What it does |
 |---|---|---|---|
-| `GET` | `/affiliate/check-referral-code?code=` | none | Check an upline code (admin or super affiliate) before the superadmin creates an affiliate under it. Public sign-up was closed on 2026-11-30: there is no `/affiliate/register` and no `/affiliate/check-email`; affiliates are created with `POST /admin/affiliates`. |
+| `GET` | `/affiliate/check-referral-code?code=` | none | Check an upline code (admin or super affiliate) before the superadmin creates an affiliate under it. Public sign-up was closed on 2026-11-30: there is no `/affiliate/register` and no `/affiliate/check-email`; affiliates are created by the superadmin with `POST /admin/affiliates`, or registered by a super affiliate with `POST /super-affiliate/affiliates` and then approved by the superadmin. |
 | `GET` | `/affiliate/dashboard` | affiliate | Referral stats, commission balance, commission history, and current bank details |
 | `PATCH` | `/affiliate/bank-details` | affiliate | Add or update your own payout bank details. Body: `{ bank_name?, account_number?, account_holder? }` — partial update, own profile only |
 | `POST` | `/affiliate/withdraw` | affiliate | Request a payout. Body: `{ amount, method?, momo_user_id? }`. `method` is `bank` (default, manual transfer to the bank account on file) or `momo_coin` (coins sent to `momo_user_id` on approval, 1 coin = Rp1 of `net_amount`; the Momo ID is checked with MomoLive at request time). Only works once balance ≥ the minimum withdrawal amount. |
+
+### Super affiliate (affiliate registration)
+
+| Method | Path | Auth | What it does |
+|---|---|---|---|
+| `POST` | `/super-affiliate/affiliates` | super affiliate | Register an affiliate under yourself (10/min per client IP). Body: `{ name, email, password (min 8), bank_name, account_number, account_holder, phone_number, commission_rate }`; `commission_rate` is required, 0–5 with at most 2 decimals, and only the superadmin can change it afterwards. The upline is always the logged-in super affiliate: `referral_code` or any other extra field → `400`. The account is `pending_approval`, without an affiliate code, until `POST /admin/affiliates/:id/approve`. Returns `{ affiliator_id, name, email, status, commission_rate, joined_at }`. 409 if the email is registered, 403 if your account is inactive; nothing is created on either. |
+| `GET` | `/super-affiliate/affiliates` | super affiliate | Own downline; each item includes `status`, `commission_rate` and `approved_at` (`inactive` with `approved_at` null = registration rejected). `downline_count` in `GET /super-affiliate/dashboard` and `GET /admin/super-affiliates` counts only affiliates with `approved_at` set, not pending or rejected registrations |
 
 ### Superadmin
 
@@ -148,7 +155,7 @@ Everything here needs a superadmin JWT. There's no self-registration for admins 
 |---|---|---|
 | `GET` | `/admin/affiliates` | List affiliate registrations. Filter with `?status=pending_approval\|active\|inactive`, `?admin_profile_id=`, paginate with `?limit=&offset=`. Each item has `period_stats` (`transaction_count`, `gross_amount`, `commission`) — paid referred transactions within `?date_from=&date_to=` (YYYY-MM-DD, both inclusive; periode 1 = 1–15, periode 2 = 16–end of month), counted by when the commission was credited and including sales under an older referral code. Without dates it covers all time. When `date_from` and/or `date_to` is given, `commission_balance` is the commission earned in that range instead of the live balance; the live balance is always in `current_commission_balance`. |
 | `POST` | `/admin/affiliates` | Create an affiliate, active at once. Body: `{ name, email, password (min 8), bank_name, account_number, account_holder, phone_number, referral_code? }`, where `referral_code` is the optional upline (admin or super affiliate). Commission rate = the global rate; an affiliate code is generated and `approved_by`/`approved_at` are the superadmin. Returns the same object as `GET /admin/affiliates/:id`. 409 if the email is registered, 400 for an unknown upline; nothing is created on either. |
-| `POST` | `/admin/affiliates/:id/approve` | (also for applications still `pending_approval` from before sign-up closed) Approve an affiliate — activates them and generates their referral code |
+| `POST` | `/admin/affiliates/:id/approve` | (for affiliates registered by a super affiliate, and applications still `pending_approval` from before sign-up closed) Approve an affiliate — activates them and generates their referral code; `commission_rate` stays as registered |
 | `POST` | `/admin/affiliates/:id/reject` | Reject an affiliate |
 | `PATCH` | `/admin/affiliates/:id/commission-rate` | Override one affiliate's commission rate. Body: `{ commission_rate }` |
 | `POST` | `/admin/manual-admins/:id/reset-coin-limit` | Reset one admin's coin limit (`:id` = admin profile id). Body: `{ coin_limit }`, required whole number 0–999999999999, else `400`; unknown or deleted admin → `404`. It replaces what is left of `coin_limit` and restarts `coin_sent_since_reset` at 0; `total_coin_sent` (lifetime) and the send history do not change. Returns `{ profile_id, coin_limit, total_coin_sent, coin_sent_since_reset, coin_limit_reset_at }`. To add to or deduct from the limit use `PATCH /admin/manual-admins/:id/coin-limit` `{ amount }`. Active schedules go on with the new limit, paused ones stay paused until resumed |

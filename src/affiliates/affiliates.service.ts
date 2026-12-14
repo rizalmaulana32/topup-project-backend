@@ -156,10 +156,50 @@ export class AffiliatesService {
     const upline = dto.referral_code
       ? await this.findUplineOrFail(dto.referral_code)
       : null;
-    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_SALT_ROUNDS);
     const settings = await this.settingsService.get();
+    const profile = await this.insertAffiliate(dto, {
+      commissionRate: settings.globalCommissionRate,
+      upline,
+      approvedBy: superadminUserId,
+    });
+    return this.getAdminAffiliateDetail(profile.id);
+  }
 
-    const profileId = await this.dataSource
+  /**
+   * A super affiliate registers an affiliate under themselves: it waits as
+   * pending_approval, without a code, until the superadmin approves it.
+   */
+  async registerUnderSuperAffiliate(
+    dto: Omit<CreateAffiliateDto, 'referral_code'>,
+    superAffiliate: SuperAffiliateProfile,
+    commissionRate: number,
+  ) {
+    const profile = await this.insertAffiliate(dto, {
+      commissionRate: commissionRate.toFixed(2),
+      upline: { kind: 'super_affiliate', profile: superAffiliate },
+      approvedBy: null,
+    });
+    return {
+      affiliator_id: profile.id,
+      name: dto.name,
+      email: dto.email,
+      status: UserStatus.PENDING_APPROVAL,
+      commission_rate: profile.commissionRate,
+      joined_at: profile.createdAt,
+    };
+  }
+
+  /** User and profile in one DB transaction; approvedBy null = waits for the superadmin. */
+  private async insertAffiliate(
+    dto: Omit<CreateAffiliateDto, 'referral_code'>,
+    params: {
+      commissionRate: string;
+      upline: Upline | null;
+      approvedBy: string | null;
+    },
+  ): Promise<AffiliatorProfile> {
+    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_SALT_ROUNDS);
+    return this.dataSource
       .transaction(async (manager) => {
         if (await manager.exists(User, { where: { email: dto.email } })) {
           throw emailTaken(dto.email);
@@ -170,7 +210,9 @@ export class AffiliatesService {
             email: dto.email,
             passwordHash,
             role: UserRole.AFFILIATOR,
-            status: UserStatus.ACTIVE,
+            status: params.approvedBy
+              ? UserStatus.ACTIVE
+              : UserStatus.PENDING_APPROVAL,
           }),
         );
         const profile = manager.create(AffiliatorProfile, {
@@ -179,11 +221,13 @@ export class AffiliatesService {
           accountNumber: dto.account_number,
           accountHolder: dto.account_holder,
           phoneNumber: dto.phone_number,
-          commissionRate: settings.globalCommissionRate,
-          ...uplineColumns(upline),
+          commissionRate: params.commissionRate,
+          ...uplineColumns(params.upline),
         });
-        await this.stampApproval(manager, profile, superadminUserId);
-        return (await manager.save(profile)).id;
+        if (params.approvedBy) {
+          await this.stampApproval(manager, profile, params.approvedBy);
+        }
+        return manager.save(profile);
       })
       .catch((error: unknown) => {
         // Same email created in parallel: the unique index catches it.
@@ -195,8 +239,6 @@ export class AffiliatesService {
         }
         throw error;
       });
-
-    return this.getAdminAffiliateDetail(profileId);
   }
 
   /** The logged-in affiliate's own profile; only once approved. */
