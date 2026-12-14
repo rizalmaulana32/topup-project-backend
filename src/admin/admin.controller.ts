@@ -330,7 +330,7 @@ export class AdminController {
   @Get('affiliates/:id/commissions')
   @ApiOperation({
     summary:
-      "One page of an affiliate's commission history, same items as commission_history in GET /admin/affiliates/:id. Filters: search, type, date_from/date_to, weekday, amount_min/amount_max.",
+      "One page of an affiliate's commission history, same items as commission_history in GET /admin/affiliates/:id. Filters: search, type, date_from/date_to, weekday, amount_min/amount_max. summary = totals over every matching referral commission, not just this page and whatever the type filter: { transaction_count (transactions that earned one), gross_amount (their Rupiah, gateway + manual_order), manual_coin (coins, manual sends), commission (Rupiah credited) }. Withdrawals, refunds and balance adjustments never count; transactions under an older referral code do. Dates use the day the commission was credited, as in this list, not the day the transaction was made (that is the summary of the transactions list).",
   })
   @ApiParam({ name: 'id', description: 'The affiliate PROFILE ID' })
   async listAffiliateCommissions(

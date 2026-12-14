@@ -42,6 +42,7 @@ import { CreateAffiliateDto } from './dto/create-affiliate.dto';
 import {
   filterHistory,
   type HistoryFilter,
+  summarizeCommissions,
   summarizeTransactions,
 } from './history-filter.util';
 import {
@@ -273,12 +274,17 @@ export class AffiliatesService {
       where: { affiliatorId: profile.id },
       order: { createdAt: 'DESC' },
     });
-    const { historyItem, referred } = await this.buildHistoryInfo(
-      profile.affiliateCode,
-      referredTransactions,
-      commissionHistory,
-    );
-    return { referred, commissions: commissionHistory.map(historyItem) };
+    const { historyItem, referred, grossByTransaction } =
+      await this.buildHistoryInfo(
+        profile.affiliateCode,
+        referredTransactions,
+        commissionHistory,
+      );
+    return {
+      referred,
+      commissions: commissionHistory.map(historyItem),
+      grossByTransaction,
+    };
   }
 
   /** One filtered page of referred_transactions (gateway + manual orders + manual sends), plus totals over the whole filtered range. */
@@ -298,24 +304,28 @@ export class AffiliatesService {
     };
   }
 
-  /** One filtered page of commission_history (credits, withdrawal debits). */
+  /** One filtered page of commission_history (credits, withdrawal debits), plus totals over the commissions credited in the whole filtered range. */
   async listCommissionHistory(
     profile: AffiliatorProfile,
     filter: HistoryFilter,
   ) {
-    const { commissions } = await this.getHistory(profile);
-    return filterHistory(
-      commissions,
-      filter,
-      (c) => c.amount,
-      (c) => [
-        c.description,
-        c.transaction_id,
-        c.target_user_id,
-        c.username,
-        c.withdrawal?.withdrawal_id,
-      ],
-    );
+    const { commissions, grossByTransaction } = await this.getHistory(profile);
+    const searchText = (c: (typeof commissions)[number]) => [
+      c.description,
+      c.transaction_id,
+      c.target_user_id,
+      c.username,
+      c.withdrawal?.withdrawal_id,
+    ];
+    return {
+      ...filterHistory(commissions, filter, (c) => c.amount, searchText),
+      summary: summarizeCommissions(
+        commissions,
+        grossByTransaction,
+        filter,
+        searchText,
+      ),
+    };
   }
 
   async getDashboard(userId: string) {
@@ -468,6 +478,11 @@ export class AffiliatesService {
       ),
       ...manualSends.map((m) => [m.id, m.momo_user_id] as const),
     ]);
+    /** Amount of every transaction a commission log points at: Rupiah, or coins for a manual send. */
+    const grossByTransaction = new Map([
+      ...commissionTransactions.map((t) => [t.id, t.grossAmount] as const),
+      ...manualSends.map((m) => [m.id, m.amount] as const),
+    ]);
     const withdrawalById = new Map(withdrawals.map((w) => [w.id, w]));
 
     // Same lookup as POST /topup/check-id, once per distinct Momo ID; a failed
@@ -555,7 +570,7 @@ export class AffiliatesService {
         })),
     ].sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
 
-    return { historyItem, referred };
+    return { historyItem, referred, grossByTransaction };
   }
 
   async findProfileByIdOrFail(profileId: string): Promise<AffiliatorProfile> {

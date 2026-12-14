@@ -164,3 +164,40 @@ export function summarizeTransactions<T extends ReferredItem>(
     ),
   };
 }
+
+/**
+ * Totals over the referral commissions credited in the filtered range (by the
+ * log's created_at), whatever the type, limit and offset. Withdrawals,
+ * refunds and balance adjustments have no transaction_id, so they never
+ * count. grossByTransaction holds each transaction's amount (coins for a
+ * manual send); one that is missing adds 0, its commission still counts.
+ */
+export function summarizeCommissions<T extends CommissionItem & HistoryItem>(
+  items: T[],
+  grossByTransaction: Map<string, string>,
+  filter: HistoryFilter,
+  searchText: (item: T) => (string | null | undefined)[],
+) {
+  const { items: credits } = filterHistory(
+    items.filter((c) => c.transaction_id !== null),
+    { ...filter, type: 'credit', limit: Infinity, offset: 0 },
+    (c) => c.amount,
+    searchText,
+  );
+  const ids = [...new Set(credits.map((c) => c.transaction_id as string))];
+  // A manual send's id is "<top-up id>#<send id>" (manualTopupSendKey).
+  const grossOf = (manual: boolean) =>
+    sumAmounts(
+      ids
+        .filter((id) => id.includes('#') === manual)
+        .map((id) => grossByTransaction.get(id) ?? '0'),
+    );
+  return {
+    transaction_count: ids.length,
+    /** Rupiah: gateway + manual_order. */
+    gross_amount: grossOf(false),
+    /** Coins: manual sends. */
+    manual_coin: grossOf(true),
+    commission: sumAmounts(credits.map((c) => c.amount)),
+  };
+}

@@ -648,4 +648,235 @@ describe('Manual transfer / coin-send history filters (e2e)', () => {
       expect((await asAffiliate()).summary).toEqual(before);
     });
   });
+
+  describe('affiliate commission history: summary', () => {
+    interface Page {
+      items: { type: string; transaction_id: string | null }[];
+      total: number;
+      limit: number;
+      offset: number;
+      summary: Record<string, unknown>;
+    }
+    const AUGUST = 'date_from=2026-08-01&date_to=2026-08-31';
+    const MID_AUGUST = '2026-08-15T10:00:00+07:00';
+    const WIB_TIME = (n: number) =>
+      `($${n}::timestamptz AT TIME ZONE current_setting('TimeZone'))`;
+    let profileA: string;
+
+    const page = async (path: string, token: string, query: string) =>
+      (
+        (
+          await http()
+            .get(`/api/v1${path}?${query}`)
+            .set(auth(token))
+            .expect(200)
+        ).body as { data: Page }
+      ).data;
+    const asAffiliate = (query: string) =>
+      page('/affiliate/commissions', affiliateToken, query);
+    const asAdmin = (query: string) =>
+      page(`/admin/affiliates/${profileA}/commissions`, superToken, query);
+
+    const addLog = (
+      profile: string,
+      log: {
+        tx?: string;
+        withdrawal?: string;
+        type?: string;
+        amount: string;
+        at: string;
+      },
+    ) =>
+      db.query(
+        `INSERT INTO commission_logs (affiliator_id, transaction_id, withdrawal_id, type, amount, balance_after, created_at)
+         VALUES ($1, $2, $3, $4, $5, 0, ${WIB_TIME(6)})`,
+        [
+          profile,
+          log.tx ?? null,
+          log.withdrawal ?? null,
+          log.type ?? 'credit',
+          log.amount,
+          log.at,
+        ],
+      );
+
+    /** A paid transaction made at `madeAt` whose commission was credited at `at`. */
+    async function addPaid(
+      id: string,
+      owner: { code: string; profile: string },
+      row: {
+        at: string;
+        madeAt?: string;
+        gross?: string;
+        commission?: string;
+        method?: string;
+      },
+    ) {
+      await db.query(
+        `INSERT INTO transactions (id, target_user_id, referral_code, gross_amount, payment_status, payment_method, created_at)
+         VALUES ($1, 'u888', $2, $3, 'paid', $4, ${WIB_TIME(5)})`,
+        [
+          id,
+          owner.code,
+          row.gross ?? '10000.10',
+          row.method ?? 'linkqu',
+          row.madeAt ?? row.at,
+        ],
+      );
+      await addLog(owner.profile, {
+        tx: id,
+        amount: row.commission ?? '450.01',
+        at: row.at,
+      });
+    }
+
+    beforeAll(async () => {
+      const profiles = await db.query<
+        { id: string; email: string; affiliate_code: string }[]
+      >(
+        `SELECT ap.id::text AS id, u.email, ap.affiliate_code FROM affiliator_profiles ap JOIN users u ON u.id = ap.user_id`,
+      );
+      const owner = (email: string) => {
+        const p = profiles.find((x) => x.email.startsWith(email))!;
+        return { code: p.affiliate_code, profile: p.id };
+      };
+      const a = owner('filters-a');
+      profileA = a.profile;
+
+      // 25 gateway commissions: more than a page, with cents floats get wrong.
+      for (let i = 1; i <= 25; i += 1) {
+        await addPaid(`COM-G${i}`, a, {
+          at: `2026-08-${String(i).padStart(2, '0')}T10:00:00+07:00`,
+        });
+      }
+      await addPaid('COM-ORDER', a, {
+        at: '2026-08-31T23:30:00+07:00',
+        gross: '20037.00',
+        commission: '1000.00',
+        method: 'manual_qris',
+      });
+      // Made in July, credited in August: in. Made in August, credited in September: out.
+      await addPaid('COM-LATE', a, {
+        madeAt: '2026-07-31T23:30:00+07:00',
+        at: '2026-08-01T00:30:00+07:00',
+        gross: '5000.00',
+        commission: '200.00',
+      });
+      await addPaid('COM-NEXT', a, {
+        madeAt: '2026-08-31T23:30:00+07:00',
+        at: '2026-09-01T00:30:00+07:00',
+      });
+      // Made under the affiliate's older referral code.
+      await addPaid(
+        'COM-OLD-CODE',
+        { ...a, code: 'AFF-OLDCODE' },
+        { at: MID_AUGUST, gross: '7000.00', commission: '70.00' },
+      );
+      await addPaid('COM-OTHER', owner('filters-b'), { at: MID_AUGUST });
+
+      await db.query(
+        `INSERT INTO manual_topups (id, momo_user_id, total_amount, amount_per_send, status, referral_code, created_by)
+         VALUES ('MTU-COM', 'u888', 300, 300, 'completed', $1, $2)`,
+        [a.code, adminId],
+      );
+      const [send] = await db.query<{ id: string }[]>(
+        `INSERT INTO manual_topup_sends (manual_topup_id, amount, status, sent_at)
+         VALUES ('MTU-COM', 300, 'success', ${WIB_TIME(1)}) RETURNING id`,
+        [MID_AUGUST],
+      );
+      await addLog(a.profile, {
+        tx: `MTU-COM#${send.id}`,
+        amount: '13.50',
+        at: MID_AUGUST,
+      });
+
+      // Withdrawal, its refund, and superadmin balance adjustments.
+      await addLog(a.profile, {
+        withdrawal: 'WD-COM',
+        type: 'debit',
+        amount: '50000.00',
+        at: MID_AUGUST,
+      });
+      await addLog(a.profile, {
+        withdrawal: 'WD-COM',
+        amount: '50000.00',
+        at: MID_AUGUST,
+      });
+      await addLog(a.profile, { amount: '90000.00', at: MID_AUGUST });
+      await addLog(a.profile, {
+        type: 'debit',
+        amount: '80000.00',
+        at: MID_AUGUST,
+      });
+    });
+
+    const august = {
+      transaction_count: 29,
+      gross_amount: '282039.50', // 25 x 10000.10 + 20037 + 5000 + 7000
+      manual_coin: '300.00',
+      commission: '12533.75', // 25 x 450.01 + 1000 + 200 + 70 + 13.50
+    };
+
+    it('totals the whole range, not the page, and keeps the old fields', async () => {
+      const data = await asAffiliate(`${AUGUST}&limit=5`);
+      expect(data.items).toHaveLength(5);
+      // 29 commissions + withdrawal, refund and 2 adjustments
+      expect(data).toMatchObject({ total: 33, limit: 5, offset: 0 });
+      expect(data.summary).toEqual(august);
+      expect(
+        (await asAffiliate(`${AUGUST}&limit=5&offset=30`)).summary,
+      ).toEqual(august);
+    });
+
+    it('is the same for every type filter and on both endpoints', async () => {
+      for (const type of ['', '&type=credit', '&type=debit']) {
+        const own = await asAffiliate(AUGUST + type);
+        expect(own.summary).toEqual(august);
+        expect(await asAdmin(AUGUST + type)).toEqual(own);
+      }
+      const debit = await asAffiliate(`${AUGUST}&type=debit`);
+      expect(debit.items.map((i) => i.type)).toEqual(['debit', 'debit']);
+    });
+
+    it('dates are when the commission was credited', async () => {
+      const day = async (d: string) =>
+        (await asAffiliate(`date_from=${d}&date_to=${d}`)).summary;
+      // COM-LATE (made 31 July) and COM-G1.
+      expect(await day('2026-08-01')).toEqual({
+        transaction_count: 2,
+        gross_amount: '15000.10',
+        manual_coin: '0.00',
+        commission: '650.01',
+      });
+      expect((await day('2026-07-31')).transaction_count).toBe(0);
+      // COM-NEXT (made 31 August).
+      expect((await day('2026-09-01')).commission).toBe('450.01');
+    });
+
+    it('follows search and amount filters; other affiliates never count', async () => {
+      const one = async (query: string) => (await asAffiliate(query)).summary;
+      expect(await one('search=COM-OLD-CODE')).toEqual({
+        transaction_count: 1,
+        gross_amount: '7000.00',
+        manual_coin: '0.00',
+        commission: '70.00',
+      });
+      expect(await one('search=MTU-COM')).toEqual({
+        transaction_count: 1,
+        gross_amount: '0.00',
+        manual_coin: '300.00',
+        commission: '13.50',
+      });
+      expect(await one(`${AUGUST}&amount_min=1000`)).toMatchObject({
+        transaction_count: 1,
+        gross_amount: '20037.00',
+      });
+      expect(await one('search=COM-OTHER')).toEqual({
+        transaction_count: 0,
+        gross_amount: '0.00',
+        manual_coin: '0.00',
+        commission: '0.00',
+      });
+    });
+  });
 });
