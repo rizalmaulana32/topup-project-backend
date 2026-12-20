@@ -5,7 +5,7 @@
  * hardcoded floor-to-lower-tier table 2026-11-09). A tier covers
  * min_amount <= amount < max_amount (max_amount NULL = no upper bound).
  */
-export const MIN_CUSTOM_AMOUNT_RUPIAH = 10000;
+export const MIN_CUSTOM_AMOUNT_RUPIAH = 1000;
 
 /**
  * Extra coin on every custom-amount top-up, per mille (‰) of the amount

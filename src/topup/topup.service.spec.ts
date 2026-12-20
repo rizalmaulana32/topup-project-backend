@@ -356,7 +356,7 @@ describe('TopupService', () => {
       await expect(service.getPublicConfig()).resolves.toEqual({
         extra_coin_enabled: true,
         extra_coin_percent: 0.7,
-        min_custom_amount: 10000,
+        min_custom_amount: 1000,
         payment_mode: 'linkqu',
         manual_payment_methods: [],
         manual_order_expiry_minutes: 10,
