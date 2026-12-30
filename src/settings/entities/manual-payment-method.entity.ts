@@ -6,6 +6,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import type { QrisFrame } from '../../common/utils/qris.util';
 
 export enum ManualMethodType {
   QRIS = 'qris',
@@ -61,6 +62,10 @@ export class ManualPaymentMethod {
   /** Text of the static QRIS on the image; null when it could not be read, or was uploaded before this column existed and not read yet. */
   @Column({ name: 'qris_payload', type: 'text', nullable: true })
   qrisPayload: string | null;
+
+  /** Where the QR is on the image; null when unknown, or not usable as a frame for another QR. */
+  @Column({ name: 'qris_frame', type: 'jsonb', nullable: true })
+  qrisFrame: QrisFrame | null;
 
   /** qris only: orders get a QRIS with their gross_amount filled in. Never true without qrisPayload. */
   @Column({ name: 'qris_auto_amount', type: 'boolean', default: false })

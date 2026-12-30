@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import jsQR from 'jsqr';
 import sharp from 'sharp';
 
@@ -77,8 +78,42 @@ export function qrisWithAmount(
 export const qrisMerchant = (payload: string | null): string | null =>
   (payload && parseTlv(payload).find(([tag]) => tag === '59')?.[1]) || null;
 
-/** The payload of the static Rupiah QRIS on a picture, or null when there is none to read. Never throws. */
-export async function readStaticQris(image: Buffer): Promise<string | null> {
+/** Where the QR (without its quiet zone) is on a picture, as fractions: x and size of the width, y of the height. sha: imageSha of that picture. */
+export interface QrisFrame {
+  sha: string;
+  x: number;
+  y: number;
+  size: number;
+}
+
+/** Tells one uploaded image from the next. */
+export const imageSha = (image: Buffer): string =>
+  createHash('sha256').update(image).digest('hex').slice(0, 16);
+
+type Corner = { x: number; y: number };
+
+/** null when another QR would not fit neatly in its place: tilted, turned or skewed, or too small on the picture. */
+export function qrBox(
+  tl: Corner,
+  tr: Corner,
+  bl: Corner,
+  width: number,
+  height: number,
+): Omit<QrisFrame, 'sha'> | null {
+  const size = tr.x - tl.x;
+  const off = Math.max(
+    Math.abs(tr.y - tl.y),
+    Math.abs(bl.x - tl.x),
+    Math.abs(bl.y - tl.y - size),
+  );
+  if (size < width * 0.3 || off > size * 0.02) return null;
+  return { x: tl.x / width, y: tl.y / height, size: size / width };
+}
+
+/** The static Rupiah QRIS on a picture: its payload and place (see qrBox). null when there is none to read. Never throws. */
+export async function readStaticQris(
+  image: Buffer,
+): Promise<{ payload: string; frame: QrisFrame | null } | null> {
   try {
     const { data, info } = await sharp(image, { limitInputPixels: MAX_PIXELS })
       .rotate()
@@ -88,14 +123,19 @@ export async function readStaticQris(image: Buffer): Promise<string | null> {
       .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true });
-    const qris = jsQR(
-      new Uint8ClampedArray(data),
+    const code = jsQR(new Uint8ClampedArray(data), info.width, info.height);
+    const payload = code?.data.trim();
+    if (!code || !payload) return null;
+    qrisWithAmount(payload, 1); // throws unless it is a valid static Rupiah QRIS
+    const { topLeftCorner, topRightCorner, bottomLeftCorner } = code.location;
+    const box = qrBox(
+      topLeftCorner,
+      topRightCorner,
+      bottomLeftCorner,
       info.width,
       info.height,
-    )?.data.trim();
-    if (!qris) return null;
-    qrisWithAmount(qris, 1); // throws unless it is a valid static Rupiah QRIS
-    return qris;
+    );
+    return { payload, frame: box && { sha: imageSha(image), ...box } };
   } catch {
     return null;
   }

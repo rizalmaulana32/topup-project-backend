@@ -9,6 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { codedError } from '../common/coded-error.util';
 import {
+  imageSha,
   qrisMerchant,
   qrisWithAmount,
   readStaticQris,
@@ -83,14 +84,30 @@ function qrisForOrder(m: ManualPaymentMethod, grossAmount: string) {
   if (m.type === ManualMethodType.QRIS && m.qrisAutoAmount) {
     try {
       const { payload, merchant } = qrisWithAmount(m.qrisPayload, grossAmount);
-      return { qris_payload: payload, qris_merchant: merchant || null };
+      return {
+        qris_payload: payload,
+        qris_merchant: merchant || null,
+        qris_frame: frameForOrder(m),
+      };
     } catch (error) {
       logger.warn(
         `No QRIS with amount ${grossAmount} for method ${m.id}: ${error instanceof Error ? error.message : 'unknown error'}`,
       );
     }
   }
-  return { qris_payload: null, qris_merchant: null };
+  return { qris_payload: null, qris_merchant: null, qris_frame: null };
+}
+
+/** sha: the public URL serves the current image, and this place is only right on this one. */
+function frameForOrder({ id, qrisFrame }: ManualPaymentMethod) {
+  if (!qrisFrame) return null;
+  const { sha, x, y, size } = qrisFrame;
+  return {
+    image_url: `/api/v1/topup/manual-payment-methods/${id}/image?sha=${sha}`,
+    x,
+    y,
+    size,
+  };
 }
 
 /** grossAmount: what the customer has to pay, unique code included. */
@@ -268,7 +285,7 @@ export class ManualPaymentMethodsService {
     if (!mimeType) {
       throw new BadRequestException('QRIS image must be PNG, JPEG or WebP');
     }
-    const qrisPayload = await readStaticQris(image);
+    const qris = await readStaticQris(image);
     // Locked: a PATCH in parallel must not save the old image's payload over this one.
     return this.locked(async (manager) => {
       const repo = manager.getRepository(ManualPaymentMethod);
@@ -276,8 +293,9 @@ export class ManualPaymentMethodsService {
       await repo.update(id, {
         image,
         imageMimeType: mimeType,
-        qrisPayload,
-        ...(qrisPayload === null && { qrisAutoAmount: false }),
+        qrisPayload: qris?.payload ?? null,
+        qrisFrame: qris?.frame ?? null,
+        ...(qris === null && { qrisAutoAmount: false }),
       });
       return this.findOrFail(id, repo);
     });
@@ -286,10 +304,12 @@ export class ManualPaymentMethodsService {
   /**
    * The image, or null when there is none. withDeleted: the public URL keeps
    * serving old orders, also when the method was deleted or changed type since.
+   * With sha: only while it is still that image.
    */
   async getImage(
     id: string,
     withDeleted: boolean,
+    sha?: string,
   ): Promise<{ image: Buffer; mimeType: string } | null> {
     const query = this.repository
       .createQueryBuilder('m')
@@ -298,6 +318,7 @@ export class ManualPaymentMethodsService {
     if (withDeleted) query.withDeleted();
     const row = await query.getOne();
     if (!row?.image) return null;
+    if (sha !== undefined && sha !== imageSha(row.image)) return null;
     const mimeType =
       row.imageMimeType ??
       (withDeleted ? detectImageMimeType(row.image) : null);
@@ -375,6 +396,7 @@ export function applyTypeChange(
   m.name = '';
   m.imageMimeType = null;
   m.qrisPayload = null;
+  m.qrisFrame = null;
   m.qrisAutoAmount = false;
   if (type === ManualMethodType.QRIS) {
     m.accountNumber = null;
@@ -434,7 +456,7 @@ export function applyIdentity(
   }
 }
 
-/** Turning it on reads the stored image when that was not done yet (uploaded before the payload was kept). */
+/** Turning it on reads the stored image when that was not done yet (uploaded before the payload or the frame was kept). */
 async function applyAutoAmount(
   m: ManualPaymentMethod,
   on: boolean,
@@ -444,12 +466,14 @@ async function applyAutoAmount(
     throw new BadRequestException('Only a qris method has qris_auto_amount');
   }
   // No imageMimeType: the bytes, if any, are from before a type change and not this method's image.
-  if (on && !m.qrisPayload && m.imageMimeType) {
+  if (on && !(m.qrisPayload && m.qrisFrame) && m.imageMimeType) {
     const row = await repo.findOne({
       where: { id: m.id },
       select: { id: true, image: true },
     });
-    m.qrisPayload = row?.image ? await readStaticQris(row.image) : null;
+    const qris = row?.image ? await readStaticQris(row.image) : null;
+    m.qrisPayload = qris?.payload ?? null;
+    m.qrisFrame = qris?.frame ?? null;
   }
   if (on && !m.qrisPayload) {
     throw codedError(

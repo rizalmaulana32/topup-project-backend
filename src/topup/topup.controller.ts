@@ -60,13 +60,14 @@ export class TopupController {
   @Get('manual-payment-methods/:id/image')
   @ApiOperation({
     summary:
-      "Public QRIS image of a manual payment method (no auth) - use image_url from /topup/config or the order's manual_payment. Still served for inactive and deleted methods, so an old order's status page keeps it. 404 if none.",
+      "Public QRIS image of a manual payment method (no auth) - use image_url from /topup/config or the order's manual_payment. Still served for inactive and deleted methods, so an old order's status page keeps it. With ?sha= (qris_frame.image_url) only while it is still that image. 404 if none.",
   })
   @Header('X-Content-Type-Options', 'nosniff')
   async getManualPaymentMethodImage(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query('sha') sha?: string,
   ): Promise<StreamableFile> {
-    const found = await this.manualPaymentMethods.getImage(id, true);
+    const found = await this.manualPaymentMethods.getImage(id, true, sha);
     if (!found) {
       throw new NotFoundException('No image for this payment method');
     }

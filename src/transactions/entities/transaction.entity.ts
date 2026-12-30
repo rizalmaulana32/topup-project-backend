@@ -47,6 +47,13 @@ export interface ManualPaymentSnapshot {
   /** The QRIS with this order's gross_amount in it and its merchant name; null when the method does not do that. Absent on older orders. */
   qris_payload?: string | null;
   qris_merchant?: string | null;
+  /** The method's QRIS image and where its QR is (fractions: x and size of the width, y of the height), to put the QR of qris_payload there. image_url is 404 once the image is replaced. */
+  qris_frame?: {
+    image_url: string;
+    x: number;
+    y: number;
+    size: number;
+  } | null;
 }
 
 /** A manual order's values before an admin approved it for the amount really transferred. */

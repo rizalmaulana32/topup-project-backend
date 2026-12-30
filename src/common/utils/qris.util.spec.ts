@@ -2,7 +2,9 @@ import sharp from 'sharp';
 import { fakeQris, qrImage } from '../../../test/qris-fixture';
 import {
   crc16,
+  imageSha,
   parseTlv,
+  qrBox,
   qrisMerchant,
   qrisWithAmount,
   readStaticQris,
@@ -82,7 +84,15 @@ describe('qrisMerchant', () => {
 describe('readStaticQris', () => {
   it.each(['png', 'jpeg', 'webp'] as const)('reads a %s', async (format) => {
     const qris = fakeQris();
-    expect(await readStaticQris(await qrImage(qris, format))).toBe(qris);
+    const image = await qrImage(qris, format);
+    const read = await readStaticQris(image);
+    expect(read?.payload).toBe(qris);
+    // 4 modules of margin on each side.
+    const { width = 0 } = await sharp(image).metadata();
+    expect(read?.frame?.sha).toBe(imageSha(image));
+    expect(read?.frame?.x).toBeCloseTo(32 / width, 2);
+    expect(read?.frame?.y).toBeCloseTo(32 / width, 2);
+    expect(read?.frame?.size).toBeCloseTo(1 - 64 / width, 2);
   });
 
   it('reads a QR on a larger, rotated or transparent picture', async () => {
@@ -96,13 +106,18 @@ describe('readStaticQris', () => {
       .composite([{ input: big }])
       .jpeg()
       .toBuffer();
-    expect(await readStaticQris(poster)).toBe(qris);
+    const read = await readStaticQris(poster);
+    expect(read?.payload).toBe(qris);
+    // Centered: 1600 of 2400 x 3200, less the margin.
+    const { x = 0, y = 0, size = 0 } = read?.frame ?? {};
+    expect(x + size / 2).toBeCloseTo(0.5, 2);
+    expect(y + (size * 2400) / 3200 / 2).toBeCloseTo(0.5, 2);
 
     const rotated = await sharp(code)
       .withMetadata({ orientation: 6 })
       .jpeg()
       .toBuffer();
-    expect(await readStaticQris(rotated)).toBe(qris);
+    expect((await readStaticQris(rotated))?.payload).toBe(qris);
 
     // Black modules on nothing: the inverted code is the alpha channel.
     const alpha = await sharp(big).negate().extractChannel(0).raw().toBuffer();
@@ -112,7 +127,16 @@ describe('readStaticQris', () => {
       .joinChannel(alpha, { raw: { width, height, channels: 1 } })
       .png()
       .toBuffer();
-    expect(await readStaticQris(transparent)).toBe(qris);
+    expect((await readStaticQris(transparent))?.payload).toBe(qris);
+
+    // Readable, but not a place to put another QR in.
+    const tilted = await sharp(big)
+      .rotate(20, { background: 'white' })
+      .toBuffer();
+    expect(await readStaticQris(tilted)).toEqual({
+      payload: qris,
+      frame: null,
+    });
   });
 
   it('is null, without throwing, for anything else', async () => {
@@ -141,5 +165,26 @@ describe('readStaticQris', () => {
       .toBuffer();
     expect(huge.length).toBeLessThan(2 * 1024 * 1024);
     expect(await readStaticQris(huge)).toBeNull();
+  });
+});
+
+describe('qrBox', () => {
+  const at = (x: number, y: number) => ({ x, y });
+
+  it('is the place of an upright square QR, as fractions of the picture', () => {
+    expect(qrBox(at(100, 200), at(500, 201), at(99, 600), 1000, 2000)).toEqual({
+      x: 0.1,
+      y: 0.1,
+      size: 0.4,
+    });
+  });
+
+  it.each([
+    ['tilted', at(100, 200), at(500, 240), at(60, 600)],
+    ['a quarter turned', at(500, 200), at(500, 600), at(100, 200)],
+    ['not square', at(100, 200), at(500, 200), at(100, 500)],
+    ['small on the picture', at(100, 200), at(300, 200), at(100, 400)],
+  ])('is null when %s', (_name, tl, tr, bl) => {
+    expect(qrBox(tl, tr, bl, 1000, 2000)).toBeNull();
   });
 });

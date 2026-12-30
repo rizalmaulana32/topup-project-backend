@@ -110,6 +110,7 @@ describe('applyTypeChange then applyIdentity (PATCH with a new type)', () => {
         accountHolder: null,
         imageMimeType: 'image/png',
         qrisPayload: fakeQris(),
+        qrisFrame: { sha: 'a1', x: 0.1, y: 0.2, size: 0.5 },
         qrisAutoAmount: true,
       });
     expect(() => patch(qris(), { type: ManualMethodType.BANK })).toThrow(
@@ -125,7 +126,11 @@ describe('applyTypeChange then applyIdentity (PATCH with a new type)', () => {
     });
     // The image bytes stay for old orders, but are no longer this method's image.
     expect(m.imageMimeType).toBeNull();
-    expect(m).toMatchObject({ qrisPayload: null, qrisAutoAmount: false });
+    expect(m).toMatchObject({
+      qrisPayload: null,
+      qrisFrame: null,
+      qrisAutoAmount: false,
+    });
     expect(toManualMethodResponse(m)).toMatchObject({
       has_image: false,
       image_url: null,
@@ -195,15 +200,25 @@ describe('manualPaymentSnapshot', () => {
       imageMimeType: 'image/png',
       updatedAt: new Date(1700000000000),
       qrisPayload: fakeQris(),
+      qrisFrame: { sha: 'a1', x: 0.1, y: 0.2, size: 0.5 },
       qrisAutoAmount: true,
       ...over,
     }) as ManualPaymentMethod;
-  const none = { qris_payload: null, qris_merchant: null };
+  const none = { qris_payload: null, qris_merchant: null, qris_frame: null };
 
   it('fills in the amount only while the switch is on', () => {
     const on = manualPaymentSnapshot(qris(), '50012.00');
     expect(on.qris_merchant).toBe('TOKO CONTOH');
     expect(on.qris_payload).toContain('5303360540550012');
+    expect(on.qris_frame).toEqual({
+      image_url: '/api/v1/topup/manual-payment-methods/m1/image?sha=a1',
+      x: 0.1,
+      y: 0.2,
+      size: 0.5,
+    });
+    expect(
+      manualPaymentSnapshot(qris({ qrisFrame: null }), '50012.00'),
+    ).toMatchObject({ qris_payload: on.qris_payload, qris_frame: null });
     expect(
       manualPaymentSnapshot(qris({ qrisAutoAmount: false }), '50012.00'),
     ).toMatchObject(none);

@@ -754,6 +754,7 @@ describe('Manual orders (e2e)', () => {
           // Off by default, see "QRIS with the amount filled in".
           qris_payload: null,
           qris_merchant: null,
+          qris_frame: null,
         },
       });
 
@@ -848,6 +849,7 @@ describe('Manual orders (e2e)', () => {
         logo_url: '/api/v1/topup/payment-providers/bca/logo',
         qris_payload: null,
         qris_merchant: null,
+        qris_frame: null,
       });
 
       const viaEwallet = await checkout({
@@ -4444,6 +4446,12 @@ describe('Manual orders (e2e)', () => {
     type Snapshot = {
       qris_payload: string | null;
       qris_merchant: string | null;
+      qris_frame: {
+        image_url: string;
+        x: number;
+        y: number;
+        size: number;
+      } | null;
       image_url: string;
     };
     const base = '/api/v1/admin/manual-payment-methods';
@@ -4574,6 +4582,20 @@ describe('Manual orders (e2e)', () => {
         qris_merchant: 'TOKO SATU',
       });
       expect(await payloadInDb()).toBe(fakeQris('TOKO SATU'));
+
+      // Same for the place of the QR, kept later than the payload.
+      await dataSource.query(
+        'UPDATE manual_payment_methods SET qris_frame = NULL WHERE id = $1',
+        [id],
+      );
+      expect((await order(61500)).manual_payment).toMatchObject({
+        qris_merchant: 'TOKO SATU',
+        qris_frame: null,
+      });
+      await patch({ qris_auto_amount: true }).expect(200);
+      const { qris_frame: frame } = (await order(61600)).manual_payment;
+      expect(frame?.x).toBeCloseTo(frame?.y ?? 0, 2);
+      expect((frame?.x ?? 0) + (frame?.size ?? 0) / 2).toBeCloseTo(0.5, 2);
     });
 
     it.each([
@@ -4599,6 +4621,9 @@ describe('Manual orders (e2e)', () => {
 
     it('a new image: old orders keep their payload, new ones get the new merchant', async () => {
       const old = await order(64000);
+      const oldFrame = old.manual_payment.qris_frame?.image_url ?? '';
+      const image = await http().get(oldFrame).expect(200);
+      expect(image.body).toEqual(await qrImage(fakeQris('TOKO SATU')));
       expect(await upload(await qrImage(fakeQris('TOKO DUA')))).toMatchObject({
         qris_auto_amount: true,
         qris_merchant: 'TOKO DUA',
@@ -4607,6 +4632,12 @@ describe('Manual orders (e2e)', () => {
       expect(tag(fresh.manual_payment.qris_payload, '59')).toBe('TOKO DUA');
       expect(await statusOf(old.transaction_id)).toEqual(old.manual_payment);
       expect(old.manual_payment.qris_merchant).toBe('TOKO SATU');
+      // The old order's QR must not end up on the new merchant's image.
+      await http().get(oldFrame).expect(404);
+      await http().get(old.manual_payment.image_url).expect(200);
+      await http()
+        .get(fresh.manual_payment.qris_frame?.image_url ?? '')
+        .expect(200);
     });
 
     it('a payload that cannot be filled in does not fail the checkout', async () => {
