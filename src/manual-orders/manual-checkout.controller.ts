@@ -56,7 +56,7 @@ export class ManualCheckoutController {
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   @ApiOperation({
     summary:
-      '"Saya sudah bayar" for a manual order (10/min per client IP): once, within 10 minutes, or late on an order expired less than 24 h ago. Notifies the phones of whoever approves: active superadmins, or only the approval admin while Off. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 409 PAYMENT_PROOF_REQUIRED (ordered without a unique code and no proof uploaded yet; other orders: proof optional), 409 ORDER_NOT_CONFIRMABLE (data: payment_status, customer_confirmed_at).',
+      '"Saya sudah bayar" for a manual order (10/min per client IP): once, within 10 minutes, or late on an order expired less than 24 h ago. Notifies the phones of whoever approves: active superadmins, or only the approval admin while Off. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 409 PAYMENT_PROOF_REQUIRED (no proof uploaded yet for an order with payment_proof_required: ordered without a unique code, or while the payment_proof_required setting was on; other orders: proof optional), 409 ORDER_NOT_CONFIRMABLE (data: payment_status, customer_confirmed_at).',
   })
   async confirmPayment(@Param('id') id: string, @Body() dto: PaymentTokenDto) {
     const data = await this.manualCheckoutService.confirmPayment(
@@ -71,7 +71,7 @@ export class ManualCheckoutController {
   @Throttle({ default: { limit: 5, ttl: 600000 } })
   @ApiOperation({
     summary:
-      'Upload or replace the payment proof of a manual order (5 per 10 min per client IP). multipart: `file` (JPEG/PNG/WebP by its bytes, max 1 MB: compress first) and `payment_token`. Accepted while the order is pending or expired (confirmed or not) and less than 24 h old; a new upload replaces the old one. Required before confirm-payment for an order without a unique code. Kept until the next Sunday 23:59 WIB, then deleted. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 400 INVALID_PROOF_IMAGE, 413 over 1 MB, 409 ORDER_NOT_ACCEPTING_PROOF (approved, rejected, cancelled or older than 24 h).',
+      'Upload or replace the payment proof of a manual order (5 per 10 min per client IP). multipart: `file` (JPEG/PNG/WebP by its bytes, max 1 MB: compress first) and `payment_token`. Accepted while the order is pending or expired (confirmed or not) and less than 24 h old; a new upload replaces the old one. Required before confirm-payment for an order with payment_proof_required. Kept until the next Sunday 23:59 WIB, then deleted. Returns the GET /topup/transactions/:id object. 403 INVALID_PAYMENT_TOKEN, 400 INVALID_PROOF_IMAGE, 413 over 1 MB, 409 ORDER_NOT_ACCEPTING_PROOF (approved, rejected, cancelled or older than 24 h).',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({

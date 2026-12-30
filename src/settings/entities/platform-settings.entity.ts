@@ -162,6 +162,10 @@ export class PlatformSettings {
   })
   paymentMode: PaymentMode;
 
+  /** Every new manual order needs a payment proof before it can be confirmed; off: only orders the customer placed without a unique code. */
+  @Column({ name: 'payment_proof_required', type: 'boolean', default: false })
+  paymentProofRequired: boolean;
+
   /** Normalized 62... (whatsapp-number.ts). Footer, Kontak, Refund, forgot password. */
   @Column({
     name: 'cs_whatsapp_number',

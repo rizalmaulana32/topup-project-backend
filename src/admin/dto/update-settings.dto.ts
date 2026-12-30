@@ -6,6 +6,7 @@ import {
   IsOptional,
   IsString,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { PaymentMode } from '../../settings/entities/platform-settings.entity';
 
@@ -63,6 +64,12 @@ export class UpdateSettingsDto {
   @IsOptional()
   @IsEnum(PaymentMode)
   payment_mode?: PaymentMode;
+
+  /** Every new manual order needs a payment proof. Orders already made keep their rule. */
+  // Not IsOptional: that would let null through.
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  payment_proof_required?: boolean;
 
   /** Normalized by the controller: spaces, '-', '+' out, 0 -> 62; else 400 INVALID_WHATSAPP_NUMBER. Cannot be cleared. */
   @IsOptional()

@@ -39,6 +39,7 @@ import {
   manualExpiresAt,
   manualOrderPricing,
   MAX_UNIQUE_CODE,
+  needsPaymentProof,
   needsUniqueCode,
   newPaymentToken,
   paymentTokenMatches,
@@ -209,6 +210,7 @@ export class ManualCheckoutService {
         paymentMethod: PAYMENT_METHOD_OF[method.type],
         uniqueCode,
         uniqueCodeWaived: waived,
+        paymentProofRequired: settings.paymentProofRequired,
         paymentTokenHash: hash,
         manualPaymentMethodId: method.id,
         manualPaymentSnapshot: manualPaymentSnapshot(
@@ -317,11 +319,11 @@ export class ManualCheckoutService {
   /** "Saya sudah bayar": once per order, on time or late (§5.4). Notifies admin phones. */
   async confirmPayment(id: string, token: string) {
     const order = await this.findWithToken(id, token);
-    if (order.uniqueCodeWaived && order.paymentProofUploadedAt === null) {
+    if (needsPaymentProof(order) && order.paymentProofUploadedAt === null) {
       throw codedError(
         HttpStatus.CONFLICT,
         'PAYMENT_PROOF_REQUIRED',
-        `Transaction ${id} has no unique code: upload the payment proof first`,
+        `Transaction ${id} needs a payment proof: upload it first`,
       );
     }
     const confirmed = await this.update(

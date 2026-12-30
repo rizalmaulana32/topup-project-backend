@@ -326,6 +326,88 @@ describe('Unique code waiver and payment proof (e2e)', () => {
     });
   });
 
+  describe('payment_proof_required (setting)', () => {
+    const setting = (value: unknown) =>
+      http()
+        .patch('/api/v1/admin/settings')
+        .set('Authorization', adminAuth)
+        .send({ payment_proof_required: value });
+    const requiredInConfig = async () =>
+      (
+        (await http().get('/api/v1/topup/config').expect(200)).body as {
+          data: { payment_proof_required: boolean };
+        }
+      ).data.payment_proof_required;
+
+    afterEach(() => setting(false).expect(200));
+
+    it('is off by default: an order with a code confirms without a proof', async () => {
+      expect(await requiredInConfig()).toBe(false);
+      const order = await ordered({ amount: 100000 });
+      expect(await status(order.transaction_id)).toMatchObject({
+        payment_proof_required: false,
+      });
+      await confirm(order).expect(200);
+    });
+
+    it.each([
+      ['with a unique code', 100000],
+      ['from Rp 300.000', 300000],
+    ])('on: an order %s needs a proof first', async (_name, amount) => {
+      const res = await setting(true).expect(200);
+      expect(
+        (res.body as { data: Record<string, unknown> }).data
+          .payment_proof_required,
+      ).toBe(true);
+      expect(await requiredInConfig()).toBe(true);
+
+      const order = await ordered({ amount });
+      expect(await status(order.transaction_id)).toMatchObject({
+        unique_code_waived: false,
+        payment_proof_required: true,
+      });
+      const refused = await confirm(order).expect(409);
+      expect((refused.body as { code: string }).code).toBe(
+        'PAYMENT_PROOF_REQUIRED',
+      );
+      await upload(order, jpeg()).expect(200);
+      await confirm(order).expect(200);
+    });
+
+    it('switching it changes only new orders', async () => {
+      const before = await ordered({ amount: 100000 });
+      await setting(true).expect(200);
+      const during = await ordered({ amount: 110000 });
+      await confirm(before).expect(200);
+      await setting(false).expect(200);
+      await confirm(during).expect(409);
+    });
+
+    it('off still needs a proof when the customer waived the code', async () => {
+      const order = await ordered({
+        amount: 100000,
+        without_unique_code: true,
+      });
+      expect(await status(order.transaction_id)).toMatchObject({
+        payment_proof_required: true,
+      });
+      await confirm(order).expect(409);
+    });
+
+    it('other settings leave it alone, and it must be a boolean', async () => {
+      await setting(true).expect(200);
+      await http()
+        .patch('/api/v1/admin/settings')
+        .set('Authorization', adminAuth)
+        .send({ minimum_withdrawal_amount: 50000 })
+        .expect(200);
+      expect(await requiredInConfig()).toBe(true);
+      for (const value of [null, 'true', 1]) {
+        await setting(value).expect(400);
+      }
+    });
+  });
+
   describe('payment proof', () => {
     it('order without a code: confirm needs the proof first', async () => {
       const order = await ordered({ amount: 50000, without_unique_code: true });

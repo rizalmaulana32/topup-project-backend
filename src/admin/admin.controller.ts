@@ -134,6 +134,7 @@ const toSettingsResponse = (settings: PlatformSettings) => ({
   cs_whatsapp_number: settings.csWhatsappNumber,
   approval_whatsapp_number: settings.approvalWhatsappNumber,
   partner_whatsapp_number: settings.partnerWhatsappNumber,
+  payment_proof_required: settings.paymentProofRequired,
 });
 
 @ApiTags('admin')
@@ -587,7 +588,7 @@ export class AdminController {
   @Get('settings')
   @ApiOperation({
     summary:
-      'View global settings: commission, withdrawal, custom amount, admin payout bank, payment_mode, cs_whatsapp_number, approval_whatsapp_number and partner_whatsapp_number',
+      'View global settings: commission, withdrawal, custom amount, admin payout bank, payment_mode, payment_proof_required, cs_whatsapp_number, approval_whatsapp_number and partner_whatsapp_number',
   })
   async getSettings() {
     const settings = await this.settingsService.get();
@@ -600,7 +601,7 @@ export class AdminController {
   @Patch('settings')
   @ApiOperation({
     summary:
-      'Update global commission rate / minimum withdrawal amount / admin payout bank details / payment_mode (linkqu|manual: which checkout the top-up page offers; checkout-custom itself ignores it) / cs_whatsapp_number, approval_whatsapp_number and partner_whatsapp_number (spaces, - and + removed, leading 0 -> 62, must then be 62 + 8-13 digits, else 400 INVALID_WHATSAPP_NUMBER; cannot be cleared; returned normalized). Only the fields sent change. payment_mode manual without an active manual payment method -> 400 NO_ACTIVE_MANUAL_METHOD.',
+      'Update global commission rate / minimum withdrawal amount / admin payout bank details / payment_mode (linkqu|manual: which checkout the top-up page offers; checkout-custom itself ignores it) / payment_proof_required (every new manual order needs a payment proof before confirm-payment; orders already made keep their rule) / cs_whatsapp_number, approval_whatsapp_number and partner_whatsapp_number (spaces, - and + removed, leading 0 -> 62, must then be 62 + 8-13 digits, else 400 INVALID_WHATSAPP_NUMBER; cannot be cleared; returned normalized). Only the fields sent change. payment_mode manual without an active manual payment method -> 400 NO_ACTIVE_MANUAL_METHOD.',
   })
   async updateSettings(@Body() dto: UpdateSettingsDto) {
     // Validated before anything is written, so a 400 changes nothing.
@@ -640,6 +641,7 @@ export class AdminController {
       csWhatsappNumber,
       approvalWhatsappNumber,
       partnerWhatsappNumber,
+      paymentProofRequired: dto.payment_proof_required,
     });
     return {
       success: true,

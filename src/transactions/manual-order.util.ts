@@ -28,6 +28,12 @@ export const UNIQUE_CODE_BELOW_AMOUNT = 300000;
 export const needsUniqueCode = (amount: number) =>
   amount < UNIQUE_CODE_BELOW_AMOUNT;
 
+/** Whether this order can only be confirmed after a payment proof was uploaded. */
+export const needsPaymentProof = (order: {
+  uniqueCodeWaived: boolean;
+  paymentProofRequired: boolean;
+}) => order.uniqueCodeWaived || order.paymentProofRequired;
+
 const WIB_OFFSET_MS = 7 * 3_600_000;
 const WEEK_MS = 7 * 86_400_000;
 

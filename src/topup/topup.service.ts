@@ -44,6 +44,7 @@ import {
   isManualPaymentMethod,
   MANUAL_ORDER_EXPIRY_MINUTES,
   manualExpiresAt,
+  needsPaymentProof,
 } from '../transactions/manual-order.util';
 
 @Injectable()
@@ -116,6 +117,7 @@ export class TopupService {
       customer_confirmed_at: transaction.customerConfirmedAt,
       unique_code: transaction.uniqueCode,
       unique_code_waived: transaction.uniqueCodeWaived,
+      payment_proof_required: needsPaymentProof(transaction),
       // Only whether one was sent: the image itself is for admins.
       payment_proof_uploaded: transaction.paymentProofUploadedAt !== null,
       // Kept on an order approved after all (audit trail), but then not shown.
@@ -159,6 +161,7 @@ export class TopupService {
       cs_whatsapp_number: settings.csWhatsappNumber,
       approval_whatsapp_number: settings.approvalWhatsappNumber,
       partner_whatsapp_number: settings.partnerWhatsappNumber,
+      payment_proof_required: settings.paymentProofRequired,
     };
   }
 

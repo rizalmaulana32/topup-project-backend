@@ -237,6 +237,10 @@ export class Transaction {
   @Column({ name: 'unique_code_waived', type: 'boolean', default: false })
   uniqueCodeWaived: boolean;
 
+  /** payment_proof_required of the settings at checkout. See needsPaymentProof. */
+  @Column({ name: 'payment_proof_required', type: 'boolean', default: false })
+  paymentProofRequired: boolean;
+
   /** Set while the proof file (PAYMENT_PROOF_DIR/<id>.<ext>) exists: file there <=> not null. */
   @Column({ name: 'payment_proof_mime', type: 'varchar', nullable: true })
   paymentProofMime: string | null;

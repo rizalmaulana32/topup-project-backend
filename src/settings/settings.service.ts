@@ -49,6 +49,7 @@ export class SettingsService {
     customerDiscountRate?: number;
     customerDiscountMinAmount?: number;
     withdrawalAdminFee?: number;
+    paymentProofRequired?: boolean;
     adminBankName?: string;
     adminAccountNumber?: string;
     adminAccountHolder?: string;
@@ -82,6 +83,9 @@ export class SettingsService {
     }
     if (params.withdrawalAdminFee !== undefined) {
       current.withdrawalAdminFee = params.withdrawalAdminFee.toFixed(2);
+    }
+    if (params.paymentProofRequired !== undefined) {
+      current.paymentProofRequired = params.paymentProofRequired;
     }
     if (params.adminBankName !== undefined) {
       current.adminBankName = params.adminBankName;

@@ -351,6 +351,7 @@ describe('TopupService', () => {
         csWhatsappNumber: '6281111111111',
         approvalWhatsappNumber: '6282222222222',
         partnerWhatsappNumber: '6283333333333',
+        paymentProofRequired: true,
       } as any);
 
       await expect(service.getPublicConfig()).resolves.toEqual({
@@ -363,6 +364,7 @@ describe('TopupService', () => {
         cs_whatsapp_number: '6281111111111',
         approval_whatsapp_number: '6282222222222',
         partner_whatsapp_number: '6283333333333',
+        payment_proof_required: true,
       });
       expect(findActiveMethodsMock).not.toHaveBeenCalled();
     });
