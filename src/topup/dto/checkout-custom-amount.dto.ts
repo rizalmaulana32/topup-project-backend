@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, IsString, Min, MinLength } from 'class-validator';
+import { NormalizeReferralCode } from '../../common/utils/referral-code.util';
 import { MIN_CUSTOM_AMOUNT_RUPIAH } from '../custom-amount-pricing.util';
 
 export class CheckoutCustomAmountDto {
@@ -18,7 +19,9 @@ export class CheckoutCustomAmountDto {
   @IsString()
   target_zone_id?: string;
 
+  /** Any letter case; stored in upper case. Empty = no code. */
   @IsOptional()
+  @NormalizeReferralCode()
   @IsString()
   affiliate_code?: string;
 }

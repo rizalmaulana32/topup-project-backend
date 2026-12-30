@@ -7,6 +7,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import { NormalizeReferralCode } from '../../common/utils/referral-code.util';
 
 export const ADMIN_REFERRAL_CODE_PATTERN = /^[A-Z0-9-]{3,32}$/;
 export const ADMIN_REFERRAL_CODE_MESSAGE =
@@ -28,8 +29,9 @@ export class CreateAdminDto {
   @Min(0)
   coin_limit: number;
 
-  /** Code new affiliates enter at registration to be linked to this admin. Auto-generated (ADM-XXXXXX) when omitted. */
+  /** Code new affiliates enter at registration to be linked to this admin. Auto-generated (ADM-XXXXXX) when omitted. Any letter case; stored in upper case. */
   @IsOptional()
+  @NormalizeReferralCode()
   @Matches(ADMIN_REFERRAL_CODE_PATTERN, {
     message: ADMIN_REFERRAL_CODE_MESSAGE,
   })

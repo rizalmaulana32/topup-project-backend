@@ -1,10 +1,8 @@
-import { Transform } from 'class-transformer';
 import { IsString, MinLength } from 'class-validator';
+import { NormalizeReferralCode } from '../../common/utils/referral-code.util';
 
 export class CheckReferralCodeDto {
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toUpperCase() : value,
-  )
+  @NormalizeReferralCode()
   @IsString()
   @MinLength(1)
   code: string;

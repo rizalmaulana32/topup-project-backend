@@ -33,7 +33,7 @@ export class TopupController {
   @Get('affiliate-code/:code')
   @ApiOperation({
     summary:
-      'Check whether an affiliate/referral code is currently valid (exists and the affiliate is active) - use before checkout to validate a customer-entered code',
+      'Check whether an affiliate/referral code is currently valid (exists and the affiliate is active) - use before checkout to validate a customer-entered code. Any letter case, spaces around it are ignored',
   })
   async validateAffiliateCode(@Param('code') code: string) {
     const data = await this.topupService.validateAffiliateCode(code);

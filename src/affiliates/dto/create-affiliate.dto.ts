@@ -1,5 +1,6 @@
 import { Transform } from 'class-transformer';
 import { IsEmail, IsOptional, IsString, MinLength } from 'class-validator';
+import { normalizeReferralCode } from '../../common/utils/referral-code.util';
 
 export class CreateAffiliateDto {
   @IsString()
@@ -31,9 +32,10 @@ export class CreateAffiliateDto {
 
   /** Optional upline: referral code of an admin or super affiliate - links the new affiliate to that one upline. Check it first with GET /affiliate/check-referral-code. */
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toUpperCase() || undefined : value,
-  )
+  @Transform(({ value }: { value: unknown }) => {
+    const code = normalizeReferralCode(value);
+    return code === '' ? undefined : code;
+  })
   @IsString()
   referral_code?: string;
 }

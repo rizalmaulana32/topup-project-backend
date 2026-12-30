@@ -19,6 +19,7 @@ import { PlatformService } from '../platform/platform.service';
 import { SettingsService } from '../settings/settings.service';
 import { PaymentMode } from '../settings/entities/platform-settings.entity';
 import { codedError } from '../common/coded-error.util';
+import { normalizeReferralCode } from '../common/utils/referral-code.util';
 import {
   ManualPaymentMethodsService,
   toPublicManualMethod,
@@ -71,7 +72,9 @@ export class TopupService {
    * feedback on a referral code before the customer completes payment.
    */
   async validateAffiliateCode(code: string) {
-    const result = await this.affiliatesService.checkCodeValidity(code);
+    const result = await this.affiliatesService.checkCodeValidity(
+      normalizeReferralCode(code),
+    );
     return { valid: result.valid, affiliate_name: result.affiliateName };
   }
 

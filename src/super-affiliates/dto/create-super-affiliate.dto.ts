@@ -9,6 +9,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import { NormalizeReferralCode } from '../../common/utils/referral-code.util';
 import {
   ADMIN_REFERRAL_CODE_MESSAGE,
   ADMIN_REFERRAL_CODE_PATTERN,
@@ -43,8 +44,9 @@ export class CreateSuperAffiliateDto {
   @MinLength(1)
   account_holder: string;
 
-  /** Code affiliates enter at registration to join this SA. Auto-generated (SA-XXXXXX) when omitted. Unique across admins, SAs and affiliates. */
+  /** Code affiliates enter at registration to join this SA. Auto-generated (SA-XXXXXX) when omitted. Unique across admins, SAs and affiliates. Any letter case; stored in upper case. */
   @IsOptional()
+  @NormalizeReferralCode()
   @Matches(ADMIN_REFERRAL_CODE_PATTERN, {
     message: ADMIN_REFERRAL_CODE_MESSAGE,
   })

@@ -7,6 +7,7 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { NormalizeEmail } from '../../common/utils/email.util';
+import { NormalizeReferralCode } from '../../common/utils/referral-code.util';
 import {
   ADMIN_REFERRAL_CODE_MESSAGE,
   ADMIN_REFERRAL_CODE_PATTERN,
@@ -31,7 +32,9 @@ export class UpdateAdminDto {
   @MinLength(8)
   password?: string;
 
+  /** Any letter case; stored in upper case. */
   @IsOptional()
+  @NormalizeReferralCode()
   @Matches(ADMIN_REFERRAL_CODE_PATTERN, {
     message: ADMIN_REFERRAL_CODE_MESSAGE,
   })

@@ -7,6 +7,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import { NormalizeReferralCode } from '../../common/utils/referral-code.util';
 
 export class CreateManualTopupDto {
   @IsString()
@@ -17,8 +18,9 @@ export class CreateManualTopupDto {
   @IsString()
   customer_name?: string;
 
-  /** Affiliate code, same as checkout's affiliate_code - must be an active affiliate. */
+  /** Affiliate code, same as checkout's affiliate_code - must be an active affiliate. Any letter case; stored in upper case. */
   @IsOptional()
+  @NormalizeReferralCode()
   @IsString()
   @MinLength(1)
   referral_code?: string;

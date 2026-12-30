@@ -90,12 +90,15 @@ The e2e suite spins up the real app against Docker Postgres and hits actual HTTP
 
 Everything below is prefixed with `/api/v1`. Auth-protected routes need `Authorization: Bearer <access_token>`. Prefer clicking through it instead? Run the app and open `/api/docs`.
 
+Referral codes (`affiliate_code`, `referral_code`, `code`) are accepted in any letter case with spaces around them, everywhere: `aff-7k2qx9` is `AFF-7K2QX9`. They are uppercased before they are validated, looked up and stored. The `referral_code` filter of `GET /admin/transactions` and `/admin/transactions/export` also finds old rows stored in lower case. Transactions from before this change keep their code and commission as they are.
+
 ### Customer / top-up (public, no login needed)
 
 | Method | Path | What it does |
 |---|---|---|
 | `GET` | `/topup/products` | List active coin packages a customer can buy |
 | `GET` | `/topup/products/:id/payment-methods` | List Duitku payment methods and their fees for that product's selling price, before checkout — amount is looked up server-side, never trusted from the client |
+| `GET` | `/topup/affiliate-code/:code` | Check whether an affiliate code earns commission right now. Returns `{ valid, affiliate_name }` |
 | `POST` | `/topup/check-id` | Validate a game/user ID before checkout. Body: `{ game_code, user_id, zone_id? }`. Returns `{ username, avatar_url }` — `avatar_url` is `null` on the mock provider |
 | `POST` | `/topup/checkout` | Start a purchase. Body: `{ product_id, target_user_id, target_zone_id?, affiliate_code? }`. Returns a Duitku invoice URL to pay. |
 | `GET` | `/topup/transactions/:id` | Check a transaction's status (useful after redirecting back from Duitku). Includes `admin_fee` — Duitku's own transaction fee, fetched live once a `duitku_reference` exists; `null` if not yet available or the lookup fails |

@@ -201,7 +201,7 @@ export class TransactionsService {
     }
     whereJakartaDate(query, 'm.created_at', params.dateFrom, params.dateTo);
     if (params.referralCode) {
-      query.andWhere('m.referral_code = :referralCode', {
+      query.andWhere('UPPER(m.referral_code) = :referralCode', {
         referralCode: params.referralCode,
       });
     }
@@ -260,7 +260,8 @@ export class TransactionsService {
     }
     whereJakartaDate(query, 't.created_at', params.dateFrom, params.dateTo);
     if (params.referralCode) {
-      query.andWhere('t.referral_code = :referralCode', {
+      // UPPER: old rows may hold the code in lower case.
+      query.andWhere('UPPER(t.referral_code) = :referralCode', {
         referralCode: params.referralCode,
       });
     }

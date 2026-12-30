@@ -1,6 +1,20 @@
 import { ConflictException } from '@nestjs/common';
+import { Transform } from 'class-transformer';
 import { DataSource, EntityManager } from 'typeorm';
 import { generateReferralCode } from './id-generator.util';
+
+/**
+ * Codes are always stored in upper case, so input is trimmed and uppercased
+ * before it is validated, looked up or saved. A non-string is left as is: the
+ * DTO refuses it, and null still means "no upline".
+ */
+export function normalizeReferralCode<T>(code: T): T | string {
+  return typeof code === 'string' ? code.trim().toUpperCase() : code;
+}
+
+/** normalizeReferralCode for a DTO field. */
+export const NormalizeReferralCode = () =>
+  Transform(({ value }: { value: unknown }) => normalizeReferralCode(value));
 
 export type ReferralCodeTable =
   'admin_profiles' | 'super_affiliate_profiles' | 'affiliator_profiles';

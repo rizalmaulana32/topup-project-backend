@@ -10,6 +10,7 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { NormalizeReferralCode } from '../../common/utils/referral-code.util';
 import {
   PaymentMethod,
   PaymentStatus,
@@ -73,8 +74,9 @@ export class ListTransactionsDto {
   @IsString()
   transaction_id?: string;
 
-  // "Referral Code" filter in the admin UI.
+  // "Referral Code" filter in the admin UI. Any letter case.
   @IsOptional()
+  @NormalizeReferralCode()
   @IsString()
   referral_code?: string;
 
