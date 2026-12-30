@@ -1,5 +1,6 @@
 import { PickType, PartialType } from '@nestjs/swagger';
-import { IsIn, IsOptional } from 'class-validator';
+import { IsEmail, IsIn, IsOptional, ValidateIf } from 'class-validator';
+import { NormalizeEmail } from '../../common/utils/email.util';
 import { UserStatus } from '../../users/entities/user.entity';
 import { CreateSuperAffiliateDto } from './create-super-affiliate.dto';
 
@@ -13,6 +14,13 @@ export class UpdateSuperAffiliateDto extends PartialType(
     'threshold_amount',
   ] as const),
 ) {
+  /** New login email; trimmed and lowercased (account creation does not do that, so it is not picked above). */
+  // Not IsOptional: that would let null through.
+  @ValidateIf((_, value) => value !== undefined)
+  @NormalizeEmail()
+  @IsEmail()
+  email?: string;
+
   @IsOptional()
   @IsIn([UserStatus.ACTIVE, UserStatus.INACTIVE])
   status?: UserStatus.ACTIVE | UserStatus.INACTIVE;

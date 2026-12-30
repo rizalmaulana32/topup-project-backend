@@ -85,11 +85,12 @@ export class SuperAffiliatesAdminController {
   @Patch('super-affiliates/:id')
   @ApiOperation({
     summary:
-      'Edit name, referral_code, commission rule or status (rule changes apply to future transactions only)',
+      'Edit name, email, referral_code, commission rule or status (rule changes apply to future transactions only). email is the login email, trimmed and lowercased; the password and running sessions stay. 409 when another account uses the email or the code: nothing is changed.',
   })
   async update(@Param('id') id: string, @Body() dto: UpdateSuperAffiliateDto) {
     await this.service.update(id, {
       name: dto.name,
+      email: dto.email,
       referralCode: dto.referral_code,
       commissionRate: dto.commission_rate,
       thresholdMode: dto.threshold_mode,

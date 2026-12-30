@@ -163,13 +163,12 @@ export class ManualTopupService {
   ): Promise<AdminProfile> {
     const profile = await this.findAdminOrFail(adminProfileId);
 
-    if (changes.referralCode && changes.referralCode !== profile.referralCode) {
-      await this.assertReferralCodeAvailable(changes.referralCode);
-      await this.profileRepository.update(profile.id, {
-        referralCode: changes.referralCode,
-      });
-    }
+    const newCode =
+      changes.referralCode && changes.referralCode !== profile.referralCode
+        ? await this.assertReferralCodeAvailable(changes.referralCode)
+        : null;
 
+    // Before the profile: a taken email (409) must leave nothing changed.
     await this.usersService.updateAccount(profile.userId, {
       ...(changes.name !== undefined && { name: changes.name }),
       ...(changes.email !== undefined && { email: changes.email }),
@@ -177,6 +176,11 @@ export class ManualTopupService {
         passwordHash: await bcrypt.hash(changes.password, BCRYPT_SALT_ROUNDS),
       }),
     });
+    if (newCode) {
+      await this.profileRepository.update(profile.id, {
+        referralCode: newCode,
+      });
+    }
 
     return this.findAdminOrFail(adminProfileId);
   }

@@ -4,7 +4,9 @@ import {
   IsString,
   Matches,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
+import { NormalizeEmail } from '../../common/utils/email.util';
 import {
   ADMIN_REFERRAL_CODE_MESSAGE,
   ADMIN_REFERRAL_CODE_PATTERN,
@@ -17,7 +19,10 @@ export class UpdateAdminDto {
   @MinLength(1)
   name?: string;
 
-  @IsOptional()
+  /** New login email; trimmed and lowercased. */
+  // Not IsOptional: that would let null through.
+  @ValidateIf((_, value) => value !== undefined)
+  @NormalizeEmail()
   @IsEmail()
   email?: string;
 

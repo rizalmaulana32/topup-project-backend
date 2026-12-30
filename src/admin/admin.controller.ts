@@ -105,6 +105,7 @@ import { WITHDRAWAL_STATUS_FILTERS } from '../affiliates/withdrawal.util';
 import { MoveUplineDto } from './dto/move-upline.dto';
 import { PlatformWithdrawDto } from '../platform/dto/platform-withdraw.dto';
 import { ProcessWithdrawalDto } from './dto/process-withdrawal.dto';
+import { UpdateAffiliateEmailDto } from './dto/update-affiliate-email.dto';
 import { UpdateReferralCodeDto } from './dto/update-referral-code.dto';
 import { ProviderCoinTransferDto } from './dto/provider-coin-transfer.dto';
 import { ResetAffiliatePasswordDto } from './dto/reset-affiliate-password.dto';
@@ -427,6 +428,29 @@ export class AdminController {
         profile_id: profile.id,
         affiliate_code: profile.affiliateCode,
       },
+    };
+  }
+
+  @Patch('affiliates/:id/email')
+  @ApiOperation({
+    summary:
+      "Change an affiliate's login email, whatever their status (pending, active or inactive); status, approval, password and running sessions stay. The email is trimmed and lowercased. Returns { profile_id, email }. 409 when another account uses it, 404 for an unknown or deleted affiliate.",
+  })
+  @ApiParam({
+    name: 'id',
+    description: 'The affiliate PROFILE ID (not user_id).',
+  })
+  async updateAffiliateEmail(
+    @Param('id') id: string,
+    @Body() dto: UpdateAffiliateEmailDto,
+  ) {
+    const profile = await this.affiliatesService.findProfileByIdOrFail(id);
+    await this.usersService.updateAccount(profile.userId, {
+      email: dto.email,
+    });
+    return {
+      success: true,
+      data: { profile_id: profile.id, email: dto.email },
     };
   }
 

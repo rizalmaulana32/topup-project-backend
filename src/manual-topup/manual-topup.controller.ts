@@ -182,7 +182,7 @@ export class ManualTopupController {
   @Patch('manual-admins/:id')
   @ApiOperation({
     summary:
-      "Update an admin's name, email, password and/or referral_code - only the fields sent are changed",
+      "Update an admin's name, email, password and/or referral_code - only the fields sent are changed. email is the login email, trimmed and lowercased; running sessions stay. 409 when another account uses the email or the code: nothing is changed.",
   })
   @ApiParam({
     name: 'id',

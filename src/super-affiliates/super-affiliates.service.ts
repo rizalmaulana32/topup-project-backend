@@ -52,6 +52,7 @@ const BCRYPT_SALT_ROUNDS = 10;
 
 export interface SuperAffiliateRuleChanges {
   name?: string;
+  email?: string;
   referralCode?: string;
   commissionRate?: number;
   thresholdMode?: SuperAffiliateThresholdMode;
@@ -346,6 +347,11 @@ export class SuperAffiliatesService {
         id: profile.id,
       });
     }
+    // Before the profile: a taken email (409) must leave nothing changed.
+    await this.usersService.updateAccount(profile.userId, {
+      ...(changes.name !== undefined && { name: changes.name }),
+      ...(changes.email !== undefined && { email: changes.email }),
+    });
     const patch: Partial<SuperAffiliateProfile> = {
       ...(changes.referralCode !== undefined && {
         referralCode: changes.referralCode,
@@ -362,11 +368,6 @@ export class SuperAffiliatesService {
     };
     if (Object.keys(patch).length) {
       await this.profileRepository.update(profile.id, patch);
-    }
-    if (changes.name !== undefined) {
-      await this.usersService.updateAccount(profile.userId, {
-        name: changes.name,
-      });
     }
     if (changes.status !== undefined) {
       await this.usersService.updateStatus(profile.userId, changes.status);

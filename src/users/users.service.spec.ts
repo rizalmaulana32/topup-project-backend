@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { User, UserRole, UserStatus } from './entities/user.entity';
 import { UsersService } from './users.service';
 
@@ -55,6 +55,47 @@ describe('UsersService', () => {
       });
 
       expect(result).toEqual({ id: '1', email: 'free@example.com' });
+    });
+  });
+
+  describe('updateAccount', () => {
+    const failWith = (code: string) =>
+      updateMock.mockRejectedValue(
+        new QueryFailedError(
+          'UPDATE',
+          [],
+          Object.assign(new Error('db'), { code }),
+        ),
+      );
+
+    it("accepts the account's own email", async () => {
+      findOneMock.mockResolvedValue({ id: '1', email: 'own@example.com' });
+
+      await service.updateAccount('1', { email: 'own@example.com' });
+
+      expect(updateMock).toHaveBeenCalledWith('1', {
+        email: 'own@example.com',
+      });
+    });
+
+    it('turns a unique violation from a parallel request into the same 409', async () => {
+      findOneMock.mockResolvedValue(null);
+      failWith('23505');
+
+      await expect(
+        service.updateAccount('1', { email: 'taken@example.com' }),
+      ).rejects.toEqual(
+        new ConflictException('Email taken@example.com is already registered'),
+      );
+    });
+
+    it('passes any other database error on', async () => {
+      findOneMock.mockResolvedValue(null);
+      failWith('57014');
+
+      await expect(
+        service.updateAccount('1', { email: 'free@example.com' }),
+      ).rejects.toBeInstanceOf(QueryFailedError);
     });
   });
 

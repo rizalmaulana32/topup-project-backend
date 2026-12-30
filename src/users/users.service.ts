@@ -1,6 +1,6 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { QueryFailedError, Repository } from 'typeorm';
 import { User, UserRole, UserStatus } from './entities/user.entity';
 
 interface CreateUserParams {
@@ -50,16 +50,27 @@ export class UsersService {
     id: string,
     changes: { name?: string; email?: string; passwordHash?: string },
   ): Promise<void> {
+    const emailTaken = () =>
+      new ConflictException(`Email ${changes.email} is already registered`);
     if (changes.email) {
       const existing = await this.findByEmail(changes.email);
       if (existing && existing.id !== id) {
-        throw new ConflictException(
-          `Email ${changes.email} is already registered`,
-        );
+        throw emailTaken();
       }
     }
     if (Object.keys(changes).length > 0) {
-      await this.userRepository.update(id, changes);
+      try {
+        await this.userRepository.update(id, changes);
+      } catch (error) {
+        // Same email taken in parallel: the unique index catches it.
+        if (
+          error instanceof QueryFailedError &&
+          (error.driverError as { code?: string }).code === '23505'
+        ) {
+          throw emailTaken();
+        }
+        throw error;
+      }
     }
   }
 
