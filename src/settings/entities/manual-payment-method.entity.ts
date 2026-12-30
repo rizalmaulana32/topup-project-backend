@@ -58,6 +58,14 @@ export class ManualPaymentMethod {
   @Column({ name: 'image_mime_type', type: 'varchar', nullable: true })
   imageMimeType: string | null;
 
+  /** Text of the static QRIS on the image; null when it could not be read, or was uploaded before this column existed and not read yet. */
+  @Column({ name: 'qris_payload', type: 'text', nullable: true })
+  qrisPayload: string | null;
+
+  /** qris only: orders get a QRIS with their gross_amount filled in. Never true without qrisPayload. */
+  @Column({ name: 'qris_auto_amount', type: 'boolean', default: false })
+  qrisAutoAmount: boolean;
+
   @Column({ name: 'is_active', type: 'boolean', default: false })
   isActive: boolean;
 

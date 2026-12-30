@@ -2,11 +2,17 @@ import {
   BadRequestException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { codedError } from '../common/coded-error.util';
+import {
+  qrisMerchant,
+  qrisWithAmount,
+  readStaticQris,
+} from '../common/utils/qris.util';
 import {
   ManualPaymentSnapshot,
   PaymentMethod,
@@ -62,14 +68,35 @@ export const toManualMethodResponse = (m: ManualPaymentMethod) => ({
   account_holder: m.accountHolder,
   has_image: manualMethodImageUrl(m) !== null,
   image_url: manualMethodImageUrl(m),
+  qris_auto_amount: m.qrisAutoAmount,
+  qris_merchant: qrisMerchant(m.qrisPayload),
   is_active: m.isActive,
   sort_order: m.sortOrder,
   created_at: m.createdAt,
   updated_at: m.updatedAt,
 });
 
+const logger = new Logger('ManualPaymentSnapshot');
+
+/** The QRIS for this order; a payload that cannot be made only costs the customer some typing, so it never fails the checkout. */
+function qrisForOrder(m: ManualPaymentMethod, grossAmount: string) {
+  if (m.type === ManualMethodType.QRIS && m.qrisAutoAmount) {
+    try {
+      const { payload, merchant } = qrisWithAmount(m.qrisPayload, grossAmount);
+      return { qris_payload: payload, qris_merchant: merchant || null };
+    } catch (error) {
+      logger.warn(
+        `No QRIS with amount ${grossAmount} for method ${m.id}: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+  }
+  return { qris_payload: null, qris_merchant: null };
+}
+
+/** grossAmount: what the customer has to pay, unique code included. */
 export const manualPaymentSnapshot = (
   m: ManualPaymentMethod,
+  grossAmount: string,
 ): ManualPaymentSnapshot => ({
   method_id: m.id,
   type: m.type,
@@ -79,6 +106,7 @@ export const manualPaymentSnapshot = (
   image_url: manualMethodImageUrl(m),
   provider: m.provider,
   logo_url: providerLogoUrl(m.provider),
+  ...qrisForOrder(m, grossAmount),
 });
 
 const noActiveMethod = () =>
@@ -99,6 +127,8 @@ export interface ManualMethodChanges {
   account_holder?: string | null;
   is_active?: boolean;
   sort_order?: number;
+  /** Update only, qris only. */
+  qris_auto_amount?: boolean;
 }
 
 /**
@@ -182,6 +212,9 @@ export class ManualPaymentMethodsService {
       if (changes.sort_order !== undefined)
         method.sortOrder = changes.sort_order;
       assertValid(method);
+      if (changes.qris_auto_amount !== undefined) {
+        await applyAutoAmount(method, changes.qris_auto_amount, repo);
+      }
       if (wasActive && !method.isActive) {
         await this.assertAnotherActive(manager, id);
       }
@@ -224,16 +257,30 @@ export class ManualPaymentMethodsService {
   }
 
   async setImage(id: string, image: Buffer): Promise<ManualPaymentMethod> {
-    const method = await this.findOrFail(id, this.repository);
-    if (method.type !== ManualMethodType.QRIS) {
-      throw new BadRequestException('Only a qris method has an image');
-    }
+    const assertQris = async (repo: Repository<ManualPaymentMethod>) => {
+      const method = await this.findOrFail(id, repo);
+      if (method.type !== ManualMethodType.QRIS) {
+        throw new BadRequestException('Only a qris method has an image');
+      }
+    };
+    await assertQris(this.repository);
     const mimeType = detectImageMimeType(image);
     if (!mimeType) {
       throw new BadRequestException('QRIS image must be PNG, JPEG or WebP');
     }
-    await this.repository.update(id, { image, imageMimeType: mimeType });
-    return this.findOrFail(id, this.repository);
+    const qrisPayload = await readStaticQris(image);
+    // Locked: a PATCH in parallel must not save the old image's payload over this one.
+    return this.locked(async (manager) => {
+      const repo = manager.getRepository(ManualPaymentMethod);
+      await assertQris(repo);
+      await repo.update(id, {
+        image,
+        imageMimeType: mimeType,
+        qrisPayload,
+        ...(qrisPayload === null && { qrisAutoAmount: false }),
+      });
+      return this.findOrFail(id, repo);
+    });
   }
 
   /**
@@ -327,6 +374,8 @@ export function applyTypeChange(
   m.provider = null;
   m.name = '';
   m.imageMimeType = null;
+  m.qrisPayload = null;
+  m.qrisAutoAmount = false;
   if (type === ManualMethodType.QRIS) {
     m.accountNumber = null;
     m.accountHolder = null;
@@ -383,6 +432,33 @@ export function applyIdentity(
   if (!m.name) {
     throw new BadRequestException('Bank Lainnya (provider other) needs name');
   }
+}
+
+/** Turning it on reads the stored image when that was not done yet (uploaded before the payload was kept). */
+async function applyAutoAmount(
+  m: ManualPaymentMethod,
+  on: boolean,
+  repo: Repository<ManualPaymentMethod>,
+) {
+  if (m.type !== ManualMethodType.QRIS) {
+    throw new BadRequestException('Only a qris method has qris_auto_amount');
+  }
+  // No imageMimeType: the bytes, if any, are from before a type change and not this method's image.
+  if (on && !m.qrisPayload && m.imageMimeType) {
+    const row = await repo.findOne({
+      where: { id: m.id },
+      select: { id: true, image: true },
+    });
+    m.qrisPayload = row?.image ? await readStaticQris(row.image) : null;
+  }
+  if (on && !m.qrisPayload) {
+    throw codedError(
+      HttpStatus.BAD_REQUEST,
+      'QRIS_NOT_READABLE',
+      'No static Rupiah QRIS could be read from the image of this method',
+    );
+  }
+  m.qrisAutoAmount = on;
 }
 
 function assertValid(m: ManualPaymentMethod) {

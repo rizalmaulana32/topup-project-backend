@@ -12,6 +12,7 @@ import {
   Matches,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { ManualMethodType } from '../../settings/entities/manual-payment-method.entity';
 
@@ -62,7 +63,13 @@ export class CreateManualPaymentMethodDto {
 /** Every field optional. A new type needs the new type's fields in the same request (as on create). */
 export class UpdateManualPaymentMethodDto extends PartialType(
   CreateManualPaymentMethodDto,
-) {}
+) {
+  /** qris only: orders get a QRIS with the amount filled in, made from the uploaded image. 400 QRIS_NOT_READABLE when the image holds no static Rupiah QRIS. */
+  // Not IsOptional: that would let null through.
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  qris_auto_amount?: boolean;
+}
 
 export class ReorderManualPaymentMethodsDto {
   /** Every not-deleted method id exactly once, in the new display order. */

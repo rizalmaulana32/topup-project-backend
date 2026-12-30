@@ -692,7 +692,7 @@ export class AdminController {
   @Patch('manual-payment-methods/:id')
   @ApiOperation({
     summary:
-      'Edit a manual payment method. type may change: the new type needs its own fields in the same request, as on create (qris: name, and is_active false until an image is uploaded; bank/ewallet: provider, account_number, account_holder); old orders keep their snapshot. bank/ewallet: provider may change within the same type (name follows); name is rejected, except for provider `other` (Bank Lainnya), where name is required when switching to it and editable after; an old row without provider must get one on its first edit. Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
+      'Edit a manual payment method. type may change: the new type needs its own fields in the same request, as on create (qris: name, and is_active false until an image is uploaded; bank/ewallet: provider, account_number, account_holder); old orders keep their snapshot. bank/ewallet: provider may change within the same type (name follows); name is rejected, except for provider `other` (Bank Lainnya), where name is required when switching to it and editable after; an old row without provider must get one on its first edit. qris_auto_amount (qris only, else 400; off by default): new orders get manual_payment.qris_payload, a QRIS with their gross_amount filled in, made from the uploaded image (merchant name in qris_merchant); it only saves typing, payments are still checked and approved by hand. Turning it on reads an image uploaded earlier; 400 QRIS_NOT_READABLE when that holds no static Rupiah QRIS, and then nothing is saved. Deactivating the last active method while payment_mode is manual -> 400 NO_ACTIVE_MANUAL_METHOD.',
   })
   async updateManualPaymentMethod(
     @Param('id', ParseUUIDPipe) id: string,
@@ -731,7 +731,7 @@ export class AdminController {
   @Post('manual-payment-methods/:id/image')
   @ApiOperation({
     summary:
-      'Upload/replace the QRIS image of a qris method (multipart field `file`, PNG/JPEG/WebP, max 2MB). Other types -> 400.',
+      'Upload/replace the QRIS image of a qris method (multipart field `file`, PNG/JPEG/WebP, max 2MB). Other types -> 400. The QRIS on it is read: qris_merchant is its merchant name, or null when it cannot be read; the upload still succeeds then, but qris_auto_amount is turned off.',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({

@@ -33,6 +33,8 @@ import {
   PROVIDER_TOP_UP_PORT,
 } from '../src/provider/provider-top-up.port';
 import { User, UserRole, UserStatus } from '../src/users/entities/user.entity';
+import { crc16, parseTlv } from '../src/common/utils/qris.util';
+import { fakeQris, qrImage } from './qris-fixture';
 
 /**
  * Manual orders (PRD 2026-11-23-order-manual-design.md) against a real
@@ -550,6 +552,8 @@ describe('Manual orders (e2e)', () => {
           'account_holder',
           'has_image',
           'image_url',
+          'qris_auto_amount',
+          'qris_merchant',
           'is_active',
           'sort_order',
           'created_at',
@@ -747,6 +751,9 @@ describe('Manual orders (e2e)', () => {
           ) as string,
           provider: null,
           logo_url: null,
+          // Off by default, see "QRIS with the amount filled in".
+          qris_payload: null,
+          qris_merchant: null,
         },
       });
 
@@ -839,6 +846,8 @@ describe('Manual orders (e2e)', () => {
         image_url: null,
         provider: 'bca',
         logo_url: '/api/v1/topup/payment-providers/bca/logo',
+        qris_payload: null,
+        qris_merchant: null,
       });
 
       const viaEwallet = await checkout({
@@ -4427,6 +4436,249 @@ describe('Manual orders (e2e)', () => {
         is_active: false,
       });
       await http().delete(`${base}/${bank.id}`).set(asSuperadmin).expect(200);
+    });
+  });
+
+  describe('QRIS with the amount filled in (qris_auto_amount)', () => {
+    type Method = Record<string, unknown> & { id: string };
+    type Snapshot = {
+      qris_payload: string | null;
+      qris_merchant: string | null;
+      image_url: string;
+    };
+    const base = '/api/v1/admin/manual-payment-methods';
+    const bankFields = {
+      type: 'bank',
+      provider: 'bca',
+      account_number: '9988776655',
+      account_holder: 'PT Contoh',
+    };
+    let id: string;
+    let targetId = 9100000;
+
+    const create = async (body: Record<string, unknown>) =>
+      (
+        (await http().post(base).set(asSuperadmin).send(body).expect(201))
+          .body as Body<Method>
+      ).data;
+    const patch = (body: Record<string, unknown>, methodId = id) =>
+      http().patch(`${base}/${methodId}`).set(asSuperadmin).send(body);
+    const patched = async (body: Record<string, unknown>) =>
+      ((await patch(body).expect(200)).body as Body<Method>).data;
+    const upload = async (image: Buffer, methodId = id) =>
+      (
+        (
+          await http()
+            .post(`${base}/${methodId}/image`)
+            .set(asSuperadmin)
+            .attach('file', image, 'qris.png')
+            .expect(201)
+        ).body as Body<Method>
+      ).data;
+    const listed = async () =>
+      (
+        (await http().get(base).set(asSuperadmin).expect(200)).body as Body<
+          Method[]
+        >
+      ).data.find((m) => m.id === id);
+    const payloadInDb = async () =>
+      (
+        await dataSource.query<{ qris_payload: string | null }[]>(
+          'SELECT qris_payload FROM manual_payment_methods WHERE id = $1',
+          [id],
+        )
+      )[0].qris_payload;
+    const order = async (amount: number, extra: Record<string, unknown> = {}) =>
+      (
+        (
+          await checkout({
+            amount,
+            target_user_id: String((targetId += 1)),
+            manual_payment_method_id: id,
+            ...extra,
+          }).expect(201)
+        ).body as Body<{
+          transaction_id: string;
+          gross_amount: string;
+          unique_code: number | null;
+          manual_payment: Snapshot;
+        }>
+      ).data;
+    const statusOf = async (transactionId: string) =>
+      (
+        (
+          await http()
+            .get(`/api/v1/topup/transactions/${transactionId}`)
+            .expect(200)
+        ).body as Body<{ manual_payment: Snapshot }>
+      ).data.manual_payment;
+    const tag = (payload: string | null, wanted: string) =>
+      parseTlv(payload ?? '').find(([t]) => t === wanted)?.[1];
+
+    beforeAll(async () => {
+      await http()
+        .patch('/api/v1/admin/settings')
+        .set(asSuperadmin)
+        .send({ payment_mode: 'manual' })
+        .expect(200);
+      ({ id } = await create({ type: 'qris', name: 'QRIS Nominal' }));
+    });
+
+    afterAll(async () => {
+      await http().delete(`${base}/${id}`).set(asSuperadmin).expect(200);
+    });
+
+    it('is off by default: the image is read, but checkout is as before', async () => {
+      expect(await listed()).toMatchObject({
+        qris_auto_amount: false,
+        qris_merchant: null,
+      });
+      expect(await upload(await qrImage(fakeQris('TOKO SATU')))).toMatchObject({
+        has_image: true,
+        qris_auto_amount: false,
+        qris_merchant: 'TOKO SATU',
+      });
+      await patch({ is_active: true }).expect(200);
+      expect((await order(61000)).manual_payment).toMatchObject({
+        image_url: expect.any(String) as string,
+        qris_payload: null,
+        qris_merchant: null,
+      });
+    });
+
+    it('cannot be set when creating a method', async () => {
+      await http()
+        .post(base)
+        .set(asSuperadmin)
+        .send({ type: 'qris', name: 'QRIS', qris_auto_amount: true })
+        .expect(400);
+    });
+
+    it('is superadmin-only', async () => {
+      await http()
+        .patch(`${base}/${id}`)
+        .set(asAdmin)
+        .send({ qris_auto_amount: true })
+        .expect(403);
+      expect((await listed())?.qris_auto_amount).toBe(false);
+    });
+
+    it('turns on for an image uploaded before the payload was stored', async () => {
+      await dataSource.query(
+        'UPDATE manual_payment_methods SET qris_payload = NULL WHERE id = $1',
+        [id],
+      );
+      expect((await listed())?.qris_merchant).toBeNull();
+      expect(await patched({ qris_auto_amount: true })).toMatchObject({
+        qris_auto_amount: true,
+        qris_merchant: 'TOKO SATU',
+      });
+      expect(await payloadInDb()).toBe(fakeQris('TOKO SATU'));
+    });
+
+    it.each([
+      ['with a unique code', 62000, {}, true],
+      ['without a unique code', 63000, { without_unique_code: true }, false],
+      ['from Rp 300.000', 310000, {}, false],
+    ])(
+      'fills in gross_amount for an order %s',
+      async (_name, amount, extra, hasCode) => {
+        const data = await order(amount, extra);
+        expect(data.unique_code !== null).toBe(hasCode);
+        const { qris_payload: payload, qris_merchant: merchant } =
+          data.manual_payment;
+        expect(merchant).toBe('TOKO SATU');
+        expect(tag(payload, '54')).toBe(String(Number(data.gross_amount)));
+        expect(tag(payload, '01')).toBe('12');
+        expect(tag(payload, '63')).toBe(crc16((payload ?? '').slice(0, -4)));
+        expect(await statusOf(data.transaction_id)).toEqual(
+          data.manual_payment,
+        );
+      },
+    );
+
+    it('a new image: old orders keep their payload, new ones get the new merchant', async () => {
+      const old = await order(64000);
+      expect(await upload(await qrImage(fakeQris('TOKO DUA')))).toMatchObject({
+        qris_auto_amount: true,
+        qris_merchant: 'TOKO DUA',
+      });
+      const fresh = await order(64000);
+      expect(tag(fresh.manual_payment.qris_payload, '59')).toBe('TOKO DUA');
+      expect(await statusOf(old.transaction_id)).toEqual(old.manual_payment);
+      expect(old.manual_payment.qris_merchant).toBe('TOKO SATU');
+    });
+
+    it('a payload that cannot be filled in does not fail the checkout', async () => {
+      await dataSource.query(
+        `UPDATE manual_payment_methods SET qris_payload = '00020101021163040000' WHERE id = $1`,
+        [id],
+      );
+      expect((await order(65000)).manual_payment).toMatchObject({
+        qris_payload: null,
+        qris_merchant: null,
+      });
+    });
+
+    it('an unreadable image uploads fine but turns it off; turning it on is 400 and saves nothing', async () => {
+      expect(await upload(PNG)).toMatchObject({
+        has_image: true,
+        is_active: true,
+        qris_auto_amount: false,
+        qris_merchant: null,
+      });
+      expect(await payloadInDb()).toBeNull();
+      const res = await patch({
+        qris_auto_amount: true,
+        name: 'Tidak tersimpan',
+      }).expect(400);
+      expect((res.body as ErrorBody).code).toBe('QRIS_NOT_READABLE');
+      expect(await listed()).toMatchObject({
+        name: 'QRIS Nominal',
+        qris_auto_amount: false,
+      });
+      expect((await order(66000)).manual_payment.qris_payload).toBeNull();
+    });
+
+    it('can be turned off again', async () => {
+      await upload(await qrImage(fakeQris('TOKO TIGA')));
+      await patch({ qris_auto_amount: true }).expect(200);
+      expect(await patched({ qris_auto_amount: false })).toMatchObject({
+        qris_auto_amount: false,
+        qris_merchant: 'TOKO TIGA',
+      });
+      expect((await order(67000)).manual_payment.qris_payload).toBeNull();
+    });
+
+    it.each([null, 'true', 1])('rejects qris_auto_amount %p', async (value) => {
+      await patch({ qris_auto_amount: value }).expect(400);
+    });
+
+    it('is for qris only', async () => {
+      for (const other of [method.bank, method.ewallet]) {
+        for (const value of [true, false]) {
+          await patch({ qris_auto_amount: value }, other).expect(400);
+        }
+      }
+    });
+
+    it('a type change clears it, and coming back needs a new image', async () => {
+      await patch({ qris_auto_amount: true }).expect(200);
+      expect(await patched(bankFields)).toMatchObject({
+        type: 'bank',
+        qris_auto_amount: false,
+        qris_merchant: null,
+      });
+      expect(await payloadInDb()).toBeNull();
+      // The old image's bytes are still stored for old orders, but it is not this method's image.
+      const res = await patch({
+        type: 'qris',
+        name: 'QRIS Nominal',
+        is_active: false,
+        qris_auto_amount: true,
+      }).expect(400);
+      expect((res.body as ErrorBody).code).toBe('QRIS_NOT_READABLE');
+      expect((await listed())?.type).toBe('bank');
     });
   });
 });

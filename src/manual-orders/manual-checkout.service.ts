@@ -211,7 +211,10 @@ export class ManualCheckoutService {
         uniqueCodeWaived: waived,
         paymentTokenHash: hash,
         manualPaymentMethodId: method.id,
-        manualPaymentSnapshot: manualPaymentSnapshot(method),
+        manualPaymentSnapshot: manualPaymentSnapshot(
+          method,
+          pricing.grossAmount,
+        ),
         // Not now(): that is the transaction's start, before the lock wait,
         // so "newest" above could disagree with the order codes were taken.
         createdAt: () => 'clock_timestamp()',

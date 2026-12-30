@@ -44,6 +44,9 @@ export interface ManualPaymentSnapshot {
   /** Absent on orders made before providers existed. */
   provider?: string | null;
   logo_url?: string | null;
+  /** The QRIS with this order's gross_amount in it and its merchant name; null when the method does not do that. Absent on older orders. */
+  qris_payload?: string | null;
+  qris_merchant?: string | null;
 }
 
 /** A manual order's values before an admin approved it for the amount really transferred. */
